@@ -30,8 +30,55 @@
   object-fit: cover;
 }
 
+.media__video::-webkit-media-controls-overlay-cast-button {
+  display: none;
+}
+
 .media--full .media__video {
   object-fit: contain;
+}
+
+.media__stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.media__stage:fullscreen {
+  width: 100%;
+  height: 100%;
+  background: #000000;
+}
+
+.media__stage--idle,
+.media__stage--idle * {
+  cursor: none;
+}
+
+.media__stage--idle .media__skip,
+.media__stage--idle .media__bar,
+.media__stage--idle:fullscreen .media__skip,
+.media__stage--idle:fullscreen .media__bar {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.media__stage:fullscreen .media__video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.media__stage:fullscreen .media__skip,
+.media__stage:fullscreen .media__bar {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.media__stage--idle:fullscreen .media__skip,
+.media__stage--idle:fullscreen .media__bar {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .media__skip {
@@ -60,18 +107,67 @@
 }
 
 .media:hover .media__skip,
-.media__skip:focus-visible {
+.media:hover .media__bar,
+.media__skip:focus-visible,
+.media__bar:focus-within {
   opacity: 1;
+  pointer-events: auto;
 }
 
-.media__skip:hover {
+.media__skip:hover,
+.media__bar-button:hover:not(:disabled) {
   background: rgba(0, 0, 0, 0.8);
 }
 
 @media (hover: none) {
-  .media__skip {
+  .media__skip,
+  .media__bar {
     opacity: 1;
+    pointer-events: auto;
   }
+}
+
+.media__bar {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 3.5rem;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.media__bar-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.media__bar-button svg {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+
+.media__bar-button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.media__stage--idle .media__bar,
+.media__stage--idle:fullscreen .media__bar {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .media__skip--back {

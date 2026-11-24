@@ -46,11 +46,22 @@ const PlaylistIcon = () => (
 /**
  * MediaPlaylistPlayer — the active video, rendered through Media.
  *
- * Remounts per track so each video starts from the beginning, and
- * calls advance() when playback ends.
+ * Remounts per track and calls advance() when playback ends.
+ * startTime and onTimeUpdate are optional and apply to this full video.
  */
 export const MediaPlaylistPlayer = ({
-  mediaPlaylist: { item, index = 0, advance = () => {}, getMedia = getDefaultMedia } = {},
+  mediaPlaylist: {
+    item,
+    index = 0,
+    advance = () => {},
+    next = () => {},
+    back = () => {},
+    hasPrevious = false,
+    hasNext = false,
+    getMedia = getDefaultMedia,
+    startTime,
+    onTimeUpdate,
+  } = {},
 }) => (
   <div className="media-playlist__player">
     {item && (
@@ -61,6 +72,13 @@ export const MediaPlaylistPlayer = ({
         variant="full"
         loop={false}
         onEnded={advance}
+        idleChrome
+        onPrevious={back}
+        onNext={next}
+        hasPrevious={hasPrevious}
+        hasNext={hasNext}
+        startTime={startTime}
+        onTimeUpdate={onTimeUpdate}
       />
     )}
   </div>
@@ -183,7 +201,8 @@ export const MediaPlaylistQueue = ({
  *
  * Children receive mediaPlaylist:{ items, item, index, count, select, next,
  * back, hasPrevious, hasNext, advance, isAutoPlay, toggleAutoPlay,
- * isQueueOpen, toggleQueue, getMedia, getItemKey, getTitle } via cloneElement.
+ * isQueueOpen, toggleQueue, getMedia, getItemKey, getTitle, startTime,
+ * onTimeUpdate } via cloneElement.
  * With no children, renders Player, Controls, and Queue.
  */
 export const MediaPlaylistDisplay = ({
@@ -201,6 +220,8 @@ export const MediaPlaylistDisplay = ({
   toggleAutoPlay = () => {},
   isQueueOpen = true,
   toggleQueue = () => {},
+  startTime,
+  onTimeUpdate,
   className,
   children,
 }) => {
@@ -214,6 +235,7 @@ export const MediaPlaylistDisplay = ({
   const mediaPlaylist = {
     items, item, index, count, select, next, back, hasPrevious, hasNext, advance,
     isAutoPlay, toggleAutoPlay, isQueueOpen, toggleQueue, getMedia, getItemKey, getTitle,
+    startTime, onTimeUpdate,
   }
 
   const parts = children ?? [
@@ -259,7 +281,7 @@ const MediaPlaylistWithViewSwitch = withViewSwitch(withMediaPlaylist(MediaPlayli
  *
  * items: [{ src, poster?, title? }] (or map with getMedia / getTitle)
  * Supports defaultIndex, controlled index + onSelect, loop,
- * defaultAutoPlay, and defaultQueueOpen.
+ * defaultAutoPlay, defaultQueueOpen, startTime, and onTimeUpdate.
  */
 const MediaPlaylist = ({ items = [], ...props }) => (
   <MediaPlaylistWithViewSwitch items={items} count={items.length} {...props} />

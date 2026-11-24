@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { createSubmitKeyHandler } from '../../lib/useSubmitShortcut'
 import './styles.css'
 
 // Box and text metrics the backdrop copies so its text wraps like the textarea's.
@@ -70,10 +71,7 @@ const TextArea = ({ value, onChange, onKeyDown, onInput, onScroll, onSubmit, hig
 
   const handleKeyDown = event => {
     onKeyDown?.(event)
-    if (event.defaultPrevented || !onSubmit) return
-    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent?.isComposing) return
-    event.preventDefault()
-    onSubmit(event)
+    createSubmitKeyHandler(onSubmit)(event)
   }
 
   const handleScroll = event => {
