@@ -198,3 +198,18 @@
   color: #93c5fd;
 }
 
+
+.form-dropdown__keyboard-hint {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+
+.form-dropdown__shortcut {
+  display: inline-block;
+  min-width: 1rem;
+  margin-right: 0.5rem;
+  font-size: 0.75rem;
+  opacity: 0.7;
+}

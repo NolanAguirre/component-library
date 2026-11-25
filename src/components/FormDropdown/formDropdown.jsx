@@ -139,6 +139,8 @@ export const DropdownTypeaheadMenu = ({
     create = () => {},
     containerRef,
     menuRef,
+    keyboardNavigation = false,
+    numberSelection = false,
   } = {},
   filterPlaceholder = 'Filter options...',
   emptyMessage = 'No options found',
@@ -186,6 +188,7 @@ export const DropdownTypeaheadMenu = ({
 
   const enhanced = items.map((child, index) =>
     cloneElement(child, {
+      shortcut: numberSelection && index < 9 ? index + 1 : undefined,
       favorite: Boolean(child.props.favorite) || Boolean(filteredOptions.find((opt) => opt.value === child.props.value)?.favorite),
       dropdown: { select, selected, highlighted: index === highlightedIndex },
     })
@@ -202,7 +205,7 @@ export const DropdownTypeaheadMenu = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={filterPlaceholder}
-              autoFocus
+              autoFocus={!keyboardNavigation}
             />
             {query && (
               <button className="form-dropdown__filter-clear" type="button" onClick={clearQuery} aria-label="Clear filter">
@@ -210,6 +213,9 @@ export const DropdownTypeaheadMenu = ({
               </button>
             )}
           </div>
+        )}
+        {numberSelection && (
+          <p className="form-dropdown__keyboard-hint">Arrows / Enter select. 1–9 select outside the filter. Tab to search.</p>
         )}
         {enhanced.length > 0 && (
           <ul className="form-dropdown__items" role="listbox">
@@ -238,7 +244,7 @@ export const DropdownTypeaheadMenu = ({
  *
  * Receives dropdown:{ select, selected, highlighted } via DropdownTypeaheadMenu.
  */
-export const DropdownTypeaheadItem = ({ value, children, favorite = false, dropdown: { select, selected, highlighted } = {} }) => {
+export const DropdownTypeaheadItem = ({ value, children, favorite = false, shortcut, dropdown: { select, selected, highlighted } = {} }) => {
   const isSelected = selected === value
 
   return (
@@ -248,6 +254,7 @@ export const DropdownTypeaheadItem = ({ value, children, favorite = false, dropd
       aria-selected={isSelected}
       onClick={() => select?.(value)}
     >
+      {shortcut && <kbd className="form-dropdown__shortcut">{shortcut}</kbd>}
       {children}
       {favorite ? (
         <span className="form-dropdown__item-favorite" aria-hidden="true">
@@ -286,6 +293,9 @@ export const DropdownTypeaheadDisplay = ({
   containerRef,
   menuRef,
   handleKeyDown,
+  handleBlur,
+  keyboardNavigation = false,
+  numberSelection = false,
   children,
 }) => {
   const displayValue = options.find((opt) => opt.value === selected)?.displayValue ?? ''
@@ -313,6 +323,8 @@ export const DropdownTypeaheadDisplay = ({
           create,
           containerRef,
           menuRef,
+          keyboardNavigation,
+          numberSelection,
         },
       })
     }
@@ -324,6 +336,7 @@ export const DropdownTypeaheadDisplay = ({
       className="form-dropdown"
       ref={containerRef}
       onKeyDown={handleKeyDown}
+      onBlur={handleBlur}
       tabIndex={-1}
     >
       {enhanced}
@@ -346,9 +359,14 @@ export const withDropdownTypeahead = (WrappedComponent) => ({
   filter = false,
   filterable = false,
   filterOptions = defaultFilterOptions,
+  keyboardOpenRequest = 0,
+  onKeyboardOpen,
+  numberSelection = false,
   ...props
 }) => {
   const [isOpen, setIsOpen] = useState(false)
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false)
+  const lastKeyboardRequest = useRef(0)
   const [selected, setSelected] = useState(defaultValue)
   const [query, setQuery] = useState('')
   const [highlightedIndex, setHighlightedIndex] = useState(-1)
@@ -378,7 +396,26 @@ export const withDropdownTypeahead = (WrappedComponent) => ({
     })
   }, [filteredOptions.length, isOpen])
 
+  useLayoutEffect(() => {
+    if (!keyboardOpenRequest) {
+      lastKeyboardRequest.current = 0
+      return
+    }
+    if (lastKeyboardRequest.current === keyboardOpenRequest) return
+    lastKeyboardRequest.current = keyboardOpenRequest
+    setKeyboardNavigation(true)
+    setQuery('')
+    setIsOpen(true)
+    const selectedIndex = options.findIndex((opt) => opt.value === selected)
+    setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : 0)
+    containerRef.current?.querySelector('.form-dropdown__trigger')?.focus()
+    onKeyboardOpen?.()
+  }, [keyboardOpenRequest, onKeyboardOpen, options, selected])
+
+  const focusTrigger = () => containerRef.current?.querySelector('.form-dropdown__trigger')?.focus()
+
   const toggle = () => {
+    setKeyboardNavigation(false)
     setIsOpen((prev) => {
       if (prev) {
         setQuery('')
@@ -394,6 +431,7 @@ export const withDropdownTypeahead = (WrappedComponent) => ({
     setSelected(value)
     setIsOpen(false)
     setQuery('')
+    if (numberSelection) focusTrigger()
     if (change) change(value)
   }
 
@@ -417,9 +455,26 @@ export const withDropdownTypeahead = (WrappedComponent) => ({
   }
 
   const handleKeyDown = (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState?.('AltGraph')) return
+    if (e.ctrlKey || e.altKey || e.metaKey || (e.shiftKey && e.key !== 'Tab')) return
+    if (e.repeat && ['Enter', ' ', 'Escape'].includes(e.key)) {
+      e.preventDefault()
+      return
+    }
+    if (isOpen && numberSelection && /^[1-9]$/.test(e.key)
+      && !e.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) {
+      const option = filteredOptions[Number(e.key) - 1]
+      if (option) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!e.repeat) select(option.value)
+      }
+      return
+    }
     if (!isOpen) {
       if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
         e.preventDefault()
+        setKeyboardNavigation(numberSelection)
         setIsOpen(true)
         const selectedIndex = filteredOptions.findIndex((opt) => opt.value === selected)
         setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : 0)
@@ -448,17 +503,34 @@ export const withDropdownTypeahead = (WrappedComponent) => ({
         }
         break
       case 'Tab':
+        if (numberSelection && !e.shiftKey && !menuRef.current?.contains(e.target)) {
+          const input = menuRef.current?.querySelector('.form-dropdown__filter-input')
+          if (input) {
+            e.preventDefault()
+            input.focus()
+            break
+          }
+        }
         // Only swallow Tab when it completes something, otherwise focus moves on
         if (!e.shiftKey && complete()) e.preventDefault()
         break
       case 'Escape':
         e.preventDefault()
+        e.stopPropagation()
+        if (numberSelection) focusTrigger()
         setIsOpen(false)
         setQuery('')
         break
       default:
         break
     }
+  }
+
+  const handleBlur = (event) => {
+    if (!numberSelection || !event.relatedTarget) return
+    if (containerRef.current?.contains(event.relatedTarget) || menuRef.current?.contains(event.relatedTarget)) return
+    setIsOpen(false)
+    setQuery('')
   }
 
   // Close on outside click
@@ -497,6 +569,9 @@ export const withDropdownTypeahead = (WrappedComponent) => ({
       containerRef={containerRef}
       menuRef={menuRef}
       handleKeyDown={handleKeyDown}
+      handleBlur={handleBlur}
+      keyboardNavigation={keyboardNavigation}
+      numberSelection={numberSelection}
       {...props}
     />
   )
