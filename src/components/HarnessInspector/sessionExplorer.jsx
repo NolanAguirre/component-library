@@ -48,6 +48,7 @@ const HarnessSend = ({ client, workspace, preferredWorkspaceId, inspector, onSes
     <GenericForm
       config={harnessForm.config}
       component={harnessForm.component}
+      componentActions={harnessForm.componentActions}
       componentProps={{ ...harnessForm.componentProps, inspector, active, resetKey }}
       cancel={() => setResetKey(value => value + 1)}
       submitLabel={harnessForm.submitLabel}

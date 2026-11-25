@@ -60,6 +60,36 @@ const NextEpisodeIcon = () => (
   </svg>
 )
 
+const PlaybackPlayIcon = () => (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+    <polygon points="7 4 20 12 7 20 7 4" />
+  </svg>
+)
+
+const PauseIcon = () => (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+    <rect x="6" y="4" width="4" height="16" />
+    <rect x="14" y="4" width="4" height="16" />
+  </svg>
+)
+
+const VolumeIcon = ({ muted }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" />
+    {muted ? (
+      <>
+        <line x1="23" y1="9" x2="17" y2="15" />
+        <line x1="17" y1="9" x2="23" y2="15" />
+      </>
+    ) : (
+      <>
+        <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+        <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+      </>
+    )}
+  </svg>
+)
+
 const SkipIcon = ({ direction }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     {direction === 'back' ? (
@@ -133,6 +163,15 @@ const isTyping = (target) => {
 
 const canHover = () => window.matchMedia('(hover: hover)').matches
 
+const formatTime = (value) => {
+  if (!Number.isFinite(value) || value < 0) return '0:00'
+  const total = Math.floor(value)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = String(total % 60).padStart(2, '0')
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`
+}
+
 const MediaVideo = ({
   src,
   poster,
@@ -158,6 +197,11 @@ const MediaVideo = ({
   const pressingRef = useRef(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [chromeOn, setChromeOn] = useState(!idleChrome)
+  const [playing, setPlaying] = useState(false)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(0)
+  const [volume, setVolume] = useState(1)
+  const [muted, setMuted] = useState(false)
 
   const clearChromeTimer = () => {
     if (!idleTimerRef.current) return
@@ -215,20 +259,28 @@ const MediaVideo = ({
   useEffect(() => {
     if (variant !== 'full' || !src) return undefined
     const onKeyDown = (event) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      const isSpace = event.key === ' '
+      if (!isSpace && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return
       const stage = stageRef.current
       const video = videoRef.current
       if (!stage || !video || isTyping(event.target)) return
       const inFullscreen = document.fullscreenElement === stage || document.fullscreenElement === video
       const inside = stage.contains(event.target)
+      const onControl = event.target?.closest?.('button, a, input, textarea, select, [contenteditable="true"]')
       if (!inFullscreen && !inside) {
         const stages = document.querySelectorAll('.media__stage')
         if (stages.length !== 1 || stages[0] !== stage) return
-        if (event.target?.closest?.('button, a, input, textarea, select, [contenteditable="true"]')) return
+        if (onControl) return
       }
+      if (isSpace && onControl) return
       event.preventDefault()
       event.stopPropagation()
+      if (isSpace) {
+        if (video.paused) video.play()?.catch(() => {})
+        else video.pause()
+        return
+      }
       const end = Number.isFinite(video.duration) ? video.duration : Infinity
       const delta = event.key === 'ArrowLeft' ? -SKIP_SECONDS : SKIP_SECONDS
       video.currentTime = Math.min(Math.max(video.currentTime + delta, 0), end)
@@ -308,11 +360,57 @@ const MediaVideo = ({
       clearChromeTimer()
     }
 
-    const controlsOn = idleChrome ? chromeOn : true
+    const togglePlay = () => {
+      const video = videoRef.current
+      if (!video) return
+      if (video.paused) video.play()?.catch(() => {})
+      else video.pause()
+    }
+
+    const seek = (event) => {
+      const video = videoRef.current
+      if (!video) return
+      const time = Number(event.target.value)
+      video.currentTime = time
+      setCurrentTime(time)
+    }
+
+    const toggleMute = () => {
+      const video = videoRef.current
+      if (!video) return
+      video.muted = !video.muted
+      if (!video.muted && video.volume === 0) video.volume = 1
+    }
+
+    const changeVolume = (event) => {
+      const video = videoRef.current
+      if (!video) return
+      const value = Number(event.target.value)
+      video.volume = value
+      video.muted = value === 0
+    }
+
+    const syncVolume = (event) => {
+      setVolume(event.currentTarget.volume)
+      setMuted(event.currentTarget.muted)
+    }
+
+    const syncDuration = (event) => {
+      const value = event.currentTarget.duration
+      setDuration(Number.isFinite(value) ? value : 0)
+    }
+
+    const handleTimeUpdate = (event) => {
+      const time = event.currentTarget.currentTime
+      setCurrentTime(time)
+      onTimeUpdate?.(time)
+    }
+
+    const idle = idleChrome && !chromeOn && playing
 
     return (
       <div
-        className={`media__stage${idleChrome && !chromeOn ? ' media__stage--idle' : ''}`}
+        className={`media__stage${idle ? ' media__stage--idle' : ''}`}
         ref={stageRef}
         onPointerEnter={onPointerEnter}
         onPointerLeave={onPointerLeave}
@@ -324,83 +422,118 @@ const MediaVideo = ({
           src={src}
           poster={poster}
           className="media__video"
-          controls={controlsOn}
-          controlsList="nofullscreen noremoteplayback"
           disableRemotePlayback
           autoPlay={autoPlay}
           loop={loop}
           playsInline
-          onEnded={onEnded}
-          onTimeUpdate={onTimeUpdate ? (event) => onTimeUpdate(event.currentTarget.currentTime) : undefined}
+          onClick={togglePlay}
+          onDoubleClick={toggleFullscreen}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={(event) => {
+            setPlaying(false)
+            onEnded?.(event)
+          }}
+          onLoadedMetadata={syncDuration}
+          onDurationChange={syncDuration}
+          onVolumeChange={syncVolume}
+          onTimeUpdate={handleTimeUpdate}
         />
-        <button
-          type="button"
-          className="media__skip media__skip--back"
-          onClick={() => skip(-SKIP_SECONDS)}
-          aria-label={`Back ${SKIP_SECONDS} seconds`}
-        >
-          <SkipIcon direction="back" />
-        </button>
-        <button
-          type="button"
-          className="media__skip media__skip--forward"
-          onClick={() => skip(SKIP_SECONDS)}
-          aria-label={`Forward ${SKIP_SECONDS} seconds`}
-        >
-          <SkipIcon direction="forward" />
-        </button>
         <div className="media__bar">
-          {onPrevious && (
+          <input
+            type="range"
+            className="media__seek"
+            min="0"
+            max={duration || 0}
+            step="0.1"
+            value={Math.min(currentTime, duration || 0)}
+            onChange={seek}
+            aria-label="Seek"
+          />
+          <div className="media__bar-row">
+            {onPrevious && (
+              <button
+                type="button"
+                className="media__bar-button"
+                onClick={onPrevious}
+                disabled={!hasPrevious}
+                aria-label="Last episode"
+                title="Last episode"
+              >
+                <PreviousEpisodeIcon />
+              </button>
+            )}
             <button
               type="button"
               className="media__bar-button"
-              onClick={onPrevious}
-              disabled={!hasPrevious}
-              aria-label="Last episode"
-              title="Last episode"
+              onClick={togglePlay}
+              aria-label={playing ? 'Pause' : 'Play'}
+              title={playing ? 'Pause' : 'Play'}
             >
-              <PreviousEpisodeIcon />
+              {playing ? <PauseIcon /> : <PlaybackPlayIcon />}
             </button>
-          )}
-          <button
-            type="button"
-            className="media__bar-button"
-            onClick={() => skip(-SKIP_SECONDS)}
-            aria-label={`Back ${SKIP_SECONDS} seconds`}
-            title={`Back ${SKIP_SECONDS} seconds`}
-          >
-            <SkipIcon direction="back" />
-          </button>
-          <button
-            type="button"
-            className="media__bar-button"
-            onClick={() => skip(SKIP_SECONDS)}
-            aria-label={`Forward ${SKIP_SECONDS} seconds`}
-            title={`Forward ${SKIP_SECONDS} seconds`}
-          >
-            <SkipIcon direction="forward" />
-          </button>
-          {onNext && (
+            {onNext && (
+              <button
+                type="button"
+                className="media__bar-button"
+                onClick={onNext}
+                disabled={!hasNext}
+                aria-label="Next episode"
+                title="Next episode"
+              >
+                <NextEpisodeIcon />
+              </button>
+            )}
             <button
               type="button"
               className="media__bar-button"
-              onClick={onNext}
-              disabled={!hasNext}
-              aria-label="Next episode"
-              title="Next episode"
+              onClick={() => skip(-SKIP_SECONDS)}
+              aria-label={`Back ${SKIP_SECONDS} seconds`}
+              title={`Back ${SKIP_SECONDS} seconds`}
             >
-              <NextEpisodeIcon />
+              <SkipIcon direction="back" />
             </button>
-          )}
-          <button
-            type="button"
-            className="media__bar-button"
-            onClick={toggleFullscreen}
-            aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
-            title={fullscreen ? 'Exit full screen' : 'Full screen'}
-          >
-            {fullscreen ? <FullscreenExitIcon /> : <FullscreenEnterIcon />}
-          </button>
+            <button
+              type="button"
+              className="media__bar-button"
+              onClick={() => skip(SKIP_SECONDS)}
+              aria-label={`Forward ${SKIP_SECONDS} seconds`}
+              title={`Forward ${SKIP_SECONDS} seconds`}
+            >
+              <SkipIcon direction="forward" />
+            </button>
+            <div className="media__volume">
+              <button
+                type="button"
+                className="media__bar-button"
+                onClick={toggleMute}
+                aria-label={muted ? 'Unmute' : 'Mute'}
+                title={muted ? 'Unmute' : 'Mute'}
+              >
+                <VolumeIcon muted={muted || volume === 0} />
+              </button>
+              <input
+                type="range"
+                className="media__volume-slider"
+                min="0"
+                max="1"
+                step="0.05"
+                value={muted ? 0 : volume}
+                onChange={changeVolume}
+                aria-label="Volume"
+              />
+            </div>
+            <span className="media__time">{formatTime(currentTime)} / {formatTime(duration)}</span>
+            <button
+              type="button"
+              className="media__bar-button media__bar-button--end"
+              onClick={toggleFullscreen}
+              aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
+              title={fullscreen ? 'Exit full screen' : 'Full screen'}
+            >
+              {fullscreen ? <FullscreenExitIcon /> : <FullscreenEnterIcon />}
+            </button>
+          </div>
         </div>
       </div>
     )

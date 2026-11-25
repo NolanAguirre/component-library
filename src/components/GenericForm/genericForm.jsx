@@ -82,9 +82,26 @@ export const GenericFormDisplay = ({
   children,
   component: Component,
   componentProps,
+  componentActions = false,
   resultComponent: ResultComponent,
 }) => {
   const fields = config.fields ?? {}
+  const actions = (
+    <div className="generic-form__actions">
+      <button
+        type="button"
+        className="generic-form__cancel"
+        disabled={form.isSubmitting}
+        onClick={() => {
+          form.reset?.()
+          cancel?.()
+        }}
+      >
+        {cancelLabel}
+      </button>
+      <FormSubmit form={form} disabled={form.isReady === false || form.isSubmitting}>{submitLabel}</FormSubmit>
+    </div>
+  )
 
   return (
     <Card>
@@ -93,7 +110,7 @@ export const GenericFormDisplay = ({
       )}
       <CardSection>
         <FormDisplay form={form}>
-          {Component ? <Component {...componentProps} form={form} /> : Object.entries(fields)
+          {Component ? <Component {...componentProps} form={form} actions={componentActions ? actions : undefined} /> : Object.entries(fields)
             .filter(([, fieldConfig]) => typeComponentMap[fieldConfig.type ?? 'text'])
             .map(([name, fieldConfig]) => {
               const { component: Component, props: getProps } = typeComponentMap[fieldConfig.type ?? 'text']
@@ -113,17 +130,7 @@ export const GenericFormDisplay = ({
             })}
 
           {children}
-          <div className="generic-form__actions">
-            <button
-              type="button"
-              className="generic-form__cancel"
-              disabled={form.isSubmitting}
-              onClick={() => { form.reset?.(); cancel?.() }}
-            >
-              {cancelLabel}
-            </button>
-            <FormSubmit form={form} disabled={form.isReady === false || form.isSubmitting}>{submitLabel}</FormSubmit>
-          </div>
+          {(!Component || !componentActions) && actions}
           {form.error && <p role="alert">{form.error}</p>}
           {form.hasResponse && (ResultComponent
             ? <ResultComponent response={form.response} form={form} />

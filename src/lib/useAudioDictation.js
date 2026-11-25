@@ -1,7 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 const MAX_AUDIO_BYTES = 23 * 1000 * 1000
-const MAX_DURATION_MS = 3 * 60 * 1000
+const ROTATE_AFTER_MS = 150 * 1000
+const ROTATE_AUDIO_BYTES = 18 * 1000 * 1000
+const OVERLAP_MS = 1200
+const START_TIMEOUT_MS = 10000
 const STOP_TIMEOUT_MS = 10000
 const AUDIO_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
 const IDLE = { recording: false, pending: false, status: '', error: '' }
@@ -39,26 +42,67 @@ const stopTracks = (operation) => {
   operation.stream = null
 }
 
+const detachRecorder = (chunk) => {
+  clearTimeout(chunk.startTimer)
+  clearTimeout(chunk.rotateTimer)
+  clearTimeout(chunk.stopTimer)
+  chunk.recorder.onstart = null
+  chunk.recorder.ondataavailable = null
+  chunk.recorder.onstop = null
+  chunk.recorder.onerror = null
+}
+
 const release = (operation) => {
   if (!operation) return
-  clearTimeout(operation.durationTimer)
-  clearTimeout(operation.stopTimer)
-  operation.controller?.abort()
-  operation.chunks = []
-  operation.bytes = 0
-  const recorder = operation.recorder
-  if (recorder) {
-    recorder.ondataavailable = null
-    recorder.onstop = null
-    recorder.onerror = null
+  clearTimeout(operation.overlapTimer)
+  operation.controllers.forEach((controller) => controller.abort())
+  operation.controllers.clear()
+  operation.recorders.forEach((chunk) => {
+    detachRecorder(chunk)
+    chunk.chunks = []
     try {
-      if (recorder.state !== 'inactive') recorder.stop()
+      if (chunk.recorder.state !== 'inactive') chunk.recorder.stop()
     } catch {
-      // Tracks still need to be released when the recorder cannot stop normally.
+      // Release the tracks even if a recorder has already failed.
+    }
+  })
+  operation.recorders.clear()
+  operation.results.clear()
+  operation.text = ''
+  operation.head = null
+  stopTracks(operation)
+}
+
+const transcriptWords = (text) => {
+  return Array.from(text.matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu), (match) => ({
+    word: match[0].normalize('NFKC').toLowerCase().replaceAll('’', "'"),
+    end: match.index + match[0].length,
+  }))
+}
+
+const mergeTranscript = (previous, next, overlapsPrevious) => {
+  if (!previous) return next
+  if (!next) return previous
+  let remainder = next
+  if (overlapsPrevious) {
+    const suffix = transcriptWords(previous.slice(-2000)).slice(-24)
+    const prefix = transcriptWords(next.slice(0, 2000)).slice(0, 24)
+    for (let length = Math.min(suffix.length, prefix.length); length >= 2; length -= 1) {
+      const matches = prefix.slice(0, length).every((token, index) => token.word === suffix[suffix.length - length + index].word)
+      // A single word or two short words are too ambiguous to remove safely.
+      if (!matches || (length === 2 && prefix[0].word.length + prefix[1].word.length < 10)) continue
+      remainder = next.slice(prefix[length - 1].end).replace(/^[\s\p{P}]+/u, '')
+      break
     }
   }
-  stopTracks(operation)
-  operation.recorder = null
+  return remainder ? `${previous} ${remainder}` : previous
+}
+
+const transcriptionError = (error) => {
+  if (error?.status === 413) return 'One audio segment exceeded the transcription server size limit.'
+  if (error?.name === 'AbortError') return 'One audio segment could not finish transcribing.'
+  if (typeof error?.body?.error === 'string' && error.body.error.trim()) return error.body.error
+  return 'Could not transcribe an audio segment. Check your connection and try again.'
 }
 
 const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAudio, onFinal }) => {
@@ -99,77 +143,204 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
   const finish = (operation, error = '', status = '') => {
     if (!isCurrent(operation)) return
     cancel()
-    setState({ ...IDLE, status: error ? 'Dictation failed.' : status, error })
+    setState({ ...IDLE, status: status || (error ? 'Dictation failed.' : ''), error })
   }
 
-  const tooLong = (operation) => (operation.stoppedAt || Date.now()) - operation.startedAt >= MAX_DURATION_MS
-  const durationError = 'Recording reached the 3-minute limit and was discarded. Record a shorter message.'
-  const sizeError = 'Recording reached the 23 MB limit and was discarded. Record a shorter message.'
+  const addError = (operation, message) => {
+    // Keep repeated device or network errors bounded for long sessions.
+    if (operation.errors.size < 4) operation.errors.add(message)
+  }
 
-  const transcribe = async (operation) => {
-    if (!isCurrent(operation)) return
-    clearTimeout(operation.stopTimer)
-    clearTimeout(operation.durationTimer)
-    stopTracks(operation)
-    if (!operation.explicitStop || operation.phase !== 'stopping') {
-      finish(operation, 'Recording stopped unexpectedly and was discarded. Check your microphone and try again.')
-      return
-    }
-    if (tooLong(operation)) {
-      finish(operation, durationError)
-      return
-    }
-    operation.phase = 'transcribing'
-    setState({ ...IDLE, pending: true, status: 'Transcribing audio…' })
-    const result = { text: '' }
-    try {
-      // Use the actual output type, since a browser may choose different codecs.
-      const mimeType = operation.chunks.find((chunk) => chunk.type)?.type || operation.recorder.mimeType
-      if (!mimeType) {
-        finish(operation, 'The browser did not identify the audio format. Try another browser.')
-        return
-      }
-      const audio = new Blob(operation.chunks, { type: mimeType })
-      operation.chunks = []
-      if (!audio.size) {
-        finish(operation, 'No audio was recorded. Check your microphone and try again.')
-        return
-      }
-      if (audio.size >= MAX_AUDIO_BYTES) {
-        finish(operation, sizeError)
-        return
-      }
-      operation.controller = new AbortController()
-      const response = await transcribeAudio(audio, { signal: operation.controller.signal })
-      if (!isCurrent(operation)) return
-      if (typeof response?.text !== 'string') {
-        finish(operation, 'The transcription server returned an invalid response. Try again.')
-        return
-      }
-      result.text = response.text.trim()
-    } catch (error) {
-      if (!isCurrent(operation)) return
-      const message = error?.status === 413
-        ? 'The transcription server rejected the audio size. Record a shorter message.'
-        : error?.name === 'AbortError'
-          ? 'Transcription was interrupted. Try recording again.'
-          : typeof error?.body?.error === 'string' && error.body.error.trim()
-            ? error.body.error
-            : 'Could not transcribe the audio. Check your connection and try again.'
-      finish(operation, message)
-      return
-    }
-    if (!result.text) {
-      finish(operation, 'No speech was detected. Try recording again.')
+  const complete = (operation) => {
+    if (!isCurrent(operation) || operation.completed || operation.phase !== 'stopping') return
+    if (operation.recorders.size || operation.pending) return
+    operation.completed = true
+    const error = Array.from(operation.errors).join(' ')
+    if (!operation.text) {
+      finish(operation, error || 'No speech was detected. Try recording again.')
       return
     }
     try {
-      callback.current?.(result.text, operation.delivery)
+      callback.current?.(operation.text, operation.delivery)
     } catch {
       finish(operation, 'Audio was transcribed, but the text could not be added to the composer.')
       return
     }
-    finish(operation, '', 'Transcription complete.')
+    finish(operation, error ? `${error} Available text was added.` : '', error ? 'Transcription partially complete.' : 'Transcription complete.')
+  }
+
+  const acceptResult = (operation, chunk, text) => {
+    if (!isCurrent(operation)) return
+    operation.results.set(chunk.index, { text, overlapsPrevious: chunk.overlapsPrevious })
+    operation.pending -= 1
+    while (operation.results.has(operation.nextResult)) {
+      const result = operation.results.get(operation.nextResult)
+      operation.results.delete(operation.nextResult)
+      operation.text = mergeTranscript(operation.text, result.text, result.overlapsPrevious && operation.previousHasText)
+      operation.previousHasText = Boolean(result.text)
+      operation.nextResult += 1
+    }
+    complete(operation)
+  }
+
+  const transcribe = async (operation, chunk, audio) => {
+    let text = ''
+    const controller = new AbortController()
+    operation.controllers.add(controller)
+    try {
+      const response = await transcribeAudio(audio, { signal: controller.signal })
+      if (!isCurrent(operation)) return
+      if (typeof response?.text !== 'string') {
+        addError(operation, 'The transcription server returned an invalid response for an audio segment.')
+      } else {
+        text = response.text.trim()
+      }
+    } catch (error) {
+      if (!isCurrent(operation)) return
+      addError(operation, transcriptionError(error))
+    } finally {
+      operation.controllers.delete(controller)
+    }
+    acceptResult(operation, chunk, text)
+  }
+
+  const settleRecorder = (operation, chunk) => {
+    if (!isCurrent(operation) || chunk.settled) return
+    chunk.settled = true
+    detachRecorder(chunk)
+    operation.recorders.delete(chunk)
+    operation.pending += 1
+    const mimeType = chunk.chunks.find((data) => data.type)?.type || chunk.recorder.mimeType
+    const audio = !chunk.oversized && mimeType ? new Blob(chunk.chunks, { type: mimeType }) : null
+    chunk.chunks = []
+    chunk.bytes = 0
+    if (chunk.oversized || audio?.size >= MAX_AUDIO_BYTES) {
+      addError(operation, 'One audio segment exceeded the 23 MB limit and could not be transcribed.')
+      acceptResult(operation, chunk, '')
+    } else if (!mimeType) {
+      addError(operation, 'The browser did not identify an audio segment format.')
+      acceptResult(operation, chunk, '')
+    } else if (!audio.size) {
+      acceptResult(operation, chunk, '')
+    } else {
+      void transcribe(operation, chunk, audio)
+    }
+  }
+
+  const stopRecorder = (operation, chunk) => {
+    if (chunk.settled || chunk.stopRequested) return
+    chunk.stopRequested = true
+    clearTimeout(chunk.rotateTimer)
+    clearTimeout(chunk.startTimer)
+    // Inactive recorders can still have their last data and stop events queued.
+    chunk.stopTimer = setTimeout(() => {
+      if (!isCurrent(operation) || chunk.settled) return
+      stop(operation, 'The browser could not finish an audio segment. Some audio may be missing.')
+      settleRecorder(operation, chunk)
+    }, STOP_TIMEOUT_MS)
+    try {
+      if (chunk.recorder.state !== 'inactive') chunk.recorder.stop()
+    } catch {
+      stop(operation, 'Could not finish an audio segment. Some audio may be missing.')
+      settleRecorder(operation, chunk)
+    }
+  }
+
+  const stop = (operation, error = '') => {
+    if (!isCurrent(operation) || operation.completed) return
+    if (error) addError(operation, error)
+    if (operation.phase === 'permission') {
+      finish(operation, error)
+      return
+    }
+    operation.phase = 'stopping'
+    clearTimeout(operation.overlapTimer)
+    setState({ ...IDLE, pending: true, status: 'Finishing transcription…' })
+    Array.from(operation.recorders).forEach((chunk) => stopRecorder(operation, chunk))
+    stopTracks(operation)
+    complete(operation)
+  }
+
+  const rotate = (operation, previous) => {
+    if (!isCurrent(operation) || operation.phase !== 'recording' || operation.rotating || operation.head !== previous) return
+    operation.rotating = true
+    try {
+      createRecorder(operation, previous)
+    } catch {
+      stop(operation, 'Could not continue audio recording. Available audio is being transcribed.')
+    }
+  }
+
+  const createRecorder = (operation, previous = null) => {
+    const Recorder = window.MediaRecorder
+    const options = { audioBitsPerSecond: 128000 }
+    if (operation.mimeType) options.mimeType = operation.mimeType
+    const recorder = new Recorder(operation.stream, options)
+    const chunk = {
+      recorder,
+      index: operation.nextChunk,
+      chunks: [],
+      bytes: 0,
+      settled: false,
+      stopRequested: false,
+      oversized: false,
+      overlapsPrevious: Boolean(previous && previous.recorder.state === 'recording'),
+      startTimer: null,
+      rotateTimer: null,
+      stopTimer: null,
+    }
+    operation.nextChunk += 1
+    operation.recorders.add(chunk)
+    operation.head = chunk
+    recorder.onstart = () => {
+      clearTimeout(chunk.startTimer)
+      if (!isCurrent(operation) || chunk.settled || chunk.stopRequested || operation.phase === 'stopping') return
+      operation.phase = 'recording'
+      chunk.overlapsPrevious = Boolean(previous && !previous.settled && !previous.stopRequested)
+      chunk.rotateTimer = setTimeout(() => rotate(operation, chunk), ROTATE_AFTER_MS)
+      if (previous) {
+        // The replacement must emit start before the old recorder's overlap begins.
+        operation.overlapTimer = setTimeout(() => {
+          if (!isCurrent(operation) || operation.phase !== 'recording') return
+          stopRecorder(operation, previous)
+          operation.rotating = false
+          if (chunk.bytes >= ROTATE_AUDIO_BYTES) rotate(operation, chunk)
+        }, OVERLAP_MS)
+      }
+      setState({ ...IDLE, recording: true, status: 'Recording… Stop to finish transcription.' })
+    }
+    recorder.ondataavailable = ({ data }) => {
+      if (!isCurrent(operation) || chunk.settled || chunk.oversized || !data?.size) return
+      if (chunk.bytes + data.size >= MAX_AUDIO_BYTES) {
+        chunk.oversized = true
+        chunk.chunks = []
+        chunk.bytes = 0
+        stop(operation, 'An audio segment reached the 23 MB limit. Some audio may be missing.')
+        return
+      }
+      chunk.bytes += data.size
+      chunk.chunks.push(data)
+      if (chunk.bytes >= ROTATE_AUDIO_BYTES && !chunk.stopRequested) rotate(operation, chunk)
+    }
+    recorder.onerror = () => {
+      stop(operation, 'Audio recording was interrupted. Some audio may be missing.')
+    }
+    recorder.onstop = () => {
+      const unexpected = !chunk.stopRequested
+      settleRecorder(operation, chunk)
+      if (unexpected) stop(operation, 'Audio recording stopped unexpectedly. Available audio was kept.')
+    }
+    chunk.startTimer = setTimeout(() => {
+      stop(operation, 'The browser could not start an audio segment. Available audio is being transcribed.')
+    }, START_TIMEOUT_MS)
+    try {
+      recorder.start(250)
+    } catch (error) {
+      // A failed start will not emit stop, so resolve its position in the sequence.
+      chunk.stopRequested = true
+      settleRecorder(operation, chunk)
+      throw error
+    }
   }
 
   const start = async (operation) => {
@@ -187,83 +358,28 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
         return
       }
       const Recorder = window.MediaRecorder
-      const mimeType = typeof Recorder.isTypeSupported === 'function'
+      operation.mimeType = typeof Recorder.isTypeSupported === 'function'
         ? AUDIO_TYPES.find((type) => Recorder.isTypeSupported(type))
         : ''
-      const recorder = mimeType ? new Recorder(stream, { mimeType }) : new Recorder(stream)
-      operation.recorder = recorder
       operation.trackEnded = () => {
-        finish(operation, 'The microphone disconnected or access was revoked. The recording was discarded.')
+        stop(operation, 'The microphone disconnected or access was revoked. Available audio was kept.')
       }
       tracks.forEach((track) => track.addEventListener('ended', operation.trackEnded))
-      recorder.onerror = () => {
-        finish(operation, 'Audio recording failed and was discarded. Check your microphone and try again.')
-      }
-      recorder.ondataavailable = ({ data }) => {
-        if (!isCurrent(operation)) return
-        if (tooLong(operation)) {
-          finish(operation, durationError)
-          return
-        }
-        if (!data?.size) return
-        if (operation.bytes + data.size >= MAX_AUDIO_BYTES) {
-          finish(operation, sizeError)
-          return
-        }
-        operation.bytes += data.size
-        operation.chunks.push(data)
-      }
-      recorder.onstop = () => { void transcribe(operation) }
-      operation.startedAt = Date.now()
-      recorder.start(250)
-      if (!isCurrent(operation)) return
-      operation.phase = 'recording'
-      operation.durationTimer = setTimeout(() => finish(operation, durationError), MAX_DURATION_MS)
-      setState({ ...IDLE, recording: true, status: 'Recording… Stop to transcribe.' })
+      createRecorder(operation)
     } catch (error) {
-      finish(operation, operation.phase === 'permission'
-        ? permissionError(error)
-        : 'Could not start audio recording. Check your microphone or try another browser.')
-    }
-  }
-
-  const stop = (operation) => {
-    if (operation.phase !== 'recording') return
-    if (tooLong(operation)) {
-      finish(operation, durationError)
-      return
-    }
-    if (operation.recorder.state !== 'recording') {
-      finish(operation, 'Recording stopped unexpectedly and was discarded. Try recording again.')
-      return
-    }
-    if (operation.stream.getAudioTracks().some((track) => track.readyState !== 'live')) {
-      finish(operation, 'The microphone disconnected or access was revoked. The recording was discarded.')
-      return
-    }
-    operation.phase = 'stopping'
-    operation.explicitStop = true
-    operation.stoppedAt = Date.now()
-    clearTimeout(operation.durationTimer)
-    setState({ ...IDLE, pending: true, status: 'Finishing recording…' })
-    operation.stopTimer = setTimeout(() => {
-      finish(operation, 'The browser could not finish recording. The audio was discarded. Try again.')
-    }, STOP_TIMEOUT_MS)
-    try {
-      operation.recorder.stop()
-      stopTracks(operation)
-    } catch {
-      finish(operation, 'Could not finish recording. The audio was discarded. Try again.')
+      if (operation.phase === 'permission') {
+        finish(operation, permissionError(error))
+      } else {
+        stop(operation, 'Could not start audio recording. Check your microphone or try another browser.')
+      }
     }
   }
 
   const finishForSubmit = (delivery) => {
     const operation = active.current
     if (!operation) return false
-    if (['recording', 'stopping', 'transcribing'].includes(operation.phase)) {
-      if (!operation.delivery) operation.delivery = delivery
-      if (operation.phase === 'recording') stop(operation)
-    }
+    if (!operation.delivery) operation.delivery = delivery
+    stop(operation)
     return true
   }
 
@@ -283,16 +399,21 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
       scope: scope.current,
       phase: 'permission',
       stream: null,
-      recorder: null,
-      chunks: [],
-      bytes: 0,
-      startedAt: 0,
-      stoppedAt: 0,
-      explicitStop: false,
-      controller: null,
-      durationTimer: null,
-      stopTimer: null,
+      mimeType: '',
       trackEnded: null,
+      head: null,
+      recorders: new Set(),
+      controllers: new Set(),
+      results: new Map(),
+      errors: new Set(),
+      nextChunk: 0,
+      nextResult: 0,
+      pending: 0,
+      previousHasText: false,
+      text: '',
+      rotating: false,
+      overlapTimer: null,
+      completed: false,
     }
     active.current = next
     setState({ ...IDLE, pending: true, status: 'Waiting for microphone permission…' })

@@ -1,4 +1,5 @@
 import { useState, Children, cloneElement } from 'react'
+import { DevScope } from '../DevInspector/devInspector.jsx'
 import './styles.css'
 
 /**
@@ -27,20 +28,24 @@ export const FoldDisplay = ({ isOpen = false, toggle = () => {}, children }) => 
  *
  * Receives fold:{ isOpen, toggle } from FoldDisplay (via cloneElement).
  * Can also accept arbitrary children as label content.
+ * devId {string} — instance-root DevScope id
  */
-export const FoldTrigger = ({ fold: { isOpen, toggle } = {}, children }) => (
-  <button
-    type="button"
-    className={`fold__trigger${isOpen ? ' fold__trigger--open' : ''}`}
-    onClick={toggle}
-    aria-expanded={isOpen}
-  >
-    <span className="fold__trigger-label">{children}</span>
-    <span className="fold__trigger-icon" aria-hidden="true">
-      {isOpen ? '▲' : '▼'}
-    </span>
-  </button>
-)
+export const FoldTrigger = ({ fold: { isOpen, toggle } = {}, devId, children }) => {
+  const node = (
+    <button
+      type="button"
+      className={`fold__trigger${isOpen ? ' fold__trigger--open' : ''}`}
+      onClick={toggle}
+      aria-expanded={isOpen}
+    >
+      <span className="fold__trigger-label">{children}</span>
+      <span className="fold__trigger-icon" aria-hidden="true">
+        {isOpen ? '▲' : '▼'}
+      </span>
+    </button>
+  )
+  return devId ? <DevScope id={devId}>{node}</DevScope> : node
+}
 
 /**
  * FoldContent — the collapsible content area.

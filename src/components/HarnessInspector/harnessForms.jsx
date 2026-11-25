@@ -11,7 +11,7 @@ export const preferredWorkspace = (workspaces, { name, cwdPatterns = [] } = {}, 
   || cwdPatterns.map(pattern => workspaces.find(item => pattern.test(item.cwd || ''))).find(Boolean)
   || workspaces.find(item => item.id === preferredId)
 
-export const HarnessFields = ({ form, inspector, client, workspace, preferredWorkspaceId, voiceClient, active = true, resetKey = 0 }) => {
+export const HarnessFields = ({ form, actions, inspector, client, workspace, preferredWorkspaceId, voiceClient, active = true, resetKey = 0 }) => {
   const [providers, setProviders] = useState([])
   const [workspaces, setWorkspaces] = useState([])
   const setValue = form.setValue
@@ -53,6 +53,7 @@ export const HarnessFields = ({ form, inspector, client, workspace, preferredWor
     },
   })
   const dictationBusy = dictation.recording || dictation.pending
+  const dictationLabel = dictation.pending ? 'Transcribing' : dictation.recording ? 'Stop and transcribe' : 'Dictate'
   useFormReady(form, 'speech', !dictationBusy)
   useEffect(() => {
     setAvailableVoiceClient(null)
@@ -171,10 +172,17 @@ export const HarnessFields = ({ form, inspector, client, workspace, preferredWor
           form.setValue('prompt', event.target.value)
         }}
         onSubmit={() => { if (!dictationBusy) form.submit() }} />
-      {speechAvailable && dictation.supported && <div className="harness-dictation">
-        <div className="harness-dictation__controls row">
+    </DevScope>
+    {Object.entries(form.errors).map(([name, fieldError]) => form.touched[name] && fieldError
+      && !(suppressPromptError && name === 'prompt')
+      ? <p key={name} role="alert">{fieldError}</p> : null)}
+    <div className="harness-dictation">
+      <div className="harness-dictation__controls row">
+        {actions}
+        {speechAvailable && dictation.supported && <>
           <Button type="button" size="sm" variant={dictation.recording ? 'danger' : 'secondary'}
             disabled={form.isSubmitting || dictation.pending || !active}
+            aria-label={dictationLabel} title={dictationLabel}
             aria-pressed={dictation.recording} aria-busy={dictation.pending}
             onClick={() => {
               form.setReady('speech', false)
@@ -184,17 +192,20 @@ export const HarnessFields = ({ form, inspector, client, workspace, preferredWor
               <rect x="9" y="2" width="6" height="12" rx="3" />
               <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" />
             </svg>
-            {dictation.recording ? 'Stop and transcribe' : 'Dictate'}
           </Button>
-          {dictationBusy && <Button type="button" size="sm" variant="ghost" onClick={dictation.discard}>Discard recording</Button>}
-        </div>
+          {dictationBusy && <Button type="button" size="sm" variant="ghost" onClick={dictation.discard}
+            aria-label="Discard recording" title="Discard recording">
+            <svg className="harness-dictation__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="m6 6 12 12M6 18 18 6" />
+            </svg>
+          </Button>}
+        </>}
+      </div>
+      {speechAvailable && dictation.supported && <>
         {dictation.status && <p className="harness-dictation__status" role="status">{dictation.status}</p>}
         {dictation.error && <p className="harness-dictation__error" role="alert">{dictation.error}</p>}
-      </div>}
-    </DevScope>
-    {Object.entries(form.errors).map(([name, fieldError]) => form.touched[name] && fieldError
-      && !(suppressPromptError && name === 'prompt')
-      ? <p key={name} role="alert">{fieldError}</p> : null)}
+      </>}
+    </div>
   </DevScope>
 }
 
@@ -205,6 +216,7 @@ const createHarnessForms = ({ client, workspace, preferredWorkspaceId, voiceClie
     <rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" />
   </svg>,
   component: HarnessFields,
+  componentActions: true,
   componentProps: { client, workspace, preferredWorkspaceId, voiceClient },
   submitLabel: 'Send to harness',
   config: { fields: {
