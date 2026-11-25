@@ -1,6 +1,7 @@
 export { default as Badge } from './components/Badge/badge'
 export { default as useBrowserLocation } from './lib/useBrowserLocation'
 export { default as useSubmitShortcut } from './lib/useSubmitShortcut'
+export { default as useAudioDictation } from './lib/useAudioDictation'
 export { default as useSpeechRecognition } from './lib/useSpeechRecognition'
 export { default as useMediaQuery } from './lib/useMediaQuery'
 export { default as registerImages } from './lib/registerImages'

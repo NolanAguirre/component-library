@@ -41,13 +41,15 @@ export const HarnessTabs = ({ tab, onTab, send, logs, label = 'Harness' }) => (
   </div>
 )
 
-const HarnessSend = ({ client, workspace, preferredWorkspaceId, inspector, onSession }) => {
-  const [harnessForm] = createHarnessForms({ client, workspace, preferredWorkspaceId })
+const HarnessSend = ({ client, workspace, preferredWorkspaceId, inspector, onSession, voiceClient, active }) => {
+  const [resetKey, setResetKey] = useState(0)
+  const [harnessForm] = createHarnessForms({ client, workspace, preferredWorkspaceId, voiceClient })
   return (
     <GenericForm
       config={harnessForm.config}
       component={harnessForm.component}
-      componentProps={{ ...harnessForm.componentProps, inspector }}
+      componentProps={{ ...harnessForm.componentProps, inspector, active, resetKey }}
+      cancel={() => setResetKey(value => value + 1)}
       submitLabel={harnessForm.submitLabel}
       onSubmit={async values => {
         try {
@@ -220,7 +222,7 @@ export const SessionStream = ({ client, sessionId, onSessionChange }) => {
   </DevScope>
 }
 
-const SessionExplorer = ({ client, workspace, preferredWorkspaceId, inspector }) => {
+const SessionExplorer = ({ client, workspace, preferredWorkspaceId, inspector, voiceClient }) => {
   const [workspaces, setWorkspaces] = useState([])
   const [jobs, setJobs] = useState([])
   const [sessionId, setSessionId] = useState('')
@@ -294,7 +296,7 @@ const SessionExplorer = ({ client, workspace, preferredWorkspaceId, inspector })
   <HarnessTabs
     tab={tab}
     onTab={setTab}
-    send={<HarnessSend client={client} workspace={workspace} preferredWorkspaceId={preferredWorkspaceId} inspector={inspector} onSession={setSessionId} />}
+    send={<HarnessSend client={client} workspace={workspace} preferredWorkspaceId={preferredWorkspaceId} inspector={inspector} onSession={setSessionId} voiceClient={voiceClient} active={tab === 'send'} />}
     logs={<div className="harness-explorer">
     <div className="harness-explorer__jobs-header">
       <h3>Jobs</h3>

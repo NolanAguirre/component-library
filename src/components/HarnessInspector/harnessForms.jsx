@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DevScope } from '../DevInspector/devInspector'
 import PromptInput from '../PromptInput/promptInput'
+import Button from '../Button/button'
 import { useFormReady } from '../GenericForm/useFormController'
+import useAudioDictation from '../../lib/useAudioDictation'
 
 // `workspace` is { name, cwdPatterns, label }: match by name, then by cwd, then by preferredId.
 export const preferredWorkspace = (workspaces, { name, cwdPatterns = [] } = {}, preferredId) =>
@@ -9,7 +11,7 @@ export const preferredWorkspace = (workspaces, { name, cwdPatterns = [] } = {}, 
   || cwdPatterns.map(pattern => workspaces.find(item => pattern.test(item.cwd || ''))).find(Boolean)
   || workspaces.find(item => item.id === preferredId)
 
-export const HarnessFields = ({ form, inspector, client, workspace, preferredWorkspaceId }) => {
+export const HarnessFields = ({ form, inspector, client, workspace, preferredWorkspaceId, voiceClient, active = true, resetKey = 0 }) => {
   const [providers, setProviders] = useState([])
   const [workspaces, setWorkspaces] = useState([])
   const setValue = form.setValue
@@ -33,6 +35,42 @@ export const HarnessFields = ({ form, inspector, client, workspace, preferredWor
   const [suppressPromptError, setSuppressPromptError] = useState(false)
   const promptDefaultRef = useRef(promptDefault)
   promptDefaultRef.current = promptDefault
+  const promptRef = useRef(prompt)
+  promptRef.current = prompt
+  const [availableVoiceClient, setAvailableVoiceClient] = useState(null)
+  const speechAvailable = Boolean(voiceClient && availableVoiceClient === voiceClient)
+  const dictation = useAudioDictation({
+    scopeKey: promptDefault,
+    contextKey: resetKey,
+    enabled: speechAvailable && active && !form.isSubmitting,
+    transcribeAudio: voiceClient?.transcribeAudio,
+    onFinal: text => {
+      const current = promptRef.current || ''
+      const next = `${current}${current && !/\s$/.test(current) ? ' ' : ''}${text}`
+      promptRef.current = next
+      setSuppressPromptError(false)
+      setValue('prompt', next)
+    },
+  })
+  const dictationBusy = dictation.recording || dictation.pending
+  useFormReady(form, 'speech', !dictationBusy)
+  useEffect(() => {
+    setAvailableVoiceClient(null)
+    if (!voiceClient || !dictation.supported) return
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 10000)
+    Promise.resolve()
+      .then(() => voiceClient.getVoiceConfig({ signal: controller.signal }))
+      .then(config => {
+        if (!controller.signal.aborted && config?.speechAvailable === true) setAvailableVoiceClient(voiceClient)
+      })
+      .catch(() => {})
+      .finally(() => clearTimeout(timeout))
+    return () => {
+      controller.abort()
+      clearTimeout(timeout)
+    }
+  }, [voiceClient, dictation.supported, attempt])
   const hasResponse = form.hasResponse
   // A successful send restores the component prefix and leaves the other fields alone.
   useLayoutEffect(() => {
@@ -129,9 +167,30 @@ export const HarnessFields = ({ form, inspector, client, workspace, preferredWor
       <PromptInput client={client} id="harness-prompt" className="form__textarea" rows={5} value={form.values.prompt}
         disabled={form.isSubmitting} onChange={event => {
           setSuppressPromptError(false)
+          promptRef.current = event.target.value
           form.setValue('prompt', event.target.value)
         }}
-        onSubmit={form.submit} />
+        onSubmit={() => { if (!dictationBusy) form.submit() }} />
+      {speechAvailable && dictation.supported && <div className="harness-dictation">
+        <div className="harness-dictation__controls row">
+          <Button type="button" size="sm" variant={dictation.recording ? 'danger' : 'secondary'}
+            disabled={form.isSubmitting || dictation.pending || !active}
+            aria-pressed={dictation.recording} aria-busy={dictation.pending}
+            onClick={() => {
+              form.setReady('speech', false)
+              dictation.toggle()
+            }}>
+            <svg className="harness-dictation__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <rect x="9" y="2" width="6" height="12" rx="3" />
+              <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" />
+            </svg>
+            {dictation.recording ? 'Stop and transcribe' : 'Dictate'}
+          </Button>
+          {dictationBusy && <Button type="button" size="sm" variant="ghost" onClick={dictation.discard}>Discard recording</Button>}
+        </div>
+        {dictation.status && <p className="harness-dictation__status" role="status">{dictation.status}</p>}
+        {dictation.error && <p className="harness-dictation__error" role="alert">{dictation.error}</p>}
+      </div>}
     </DevScope>
     {Object.entries(form.errors).map(([name, fieldError]) => form.touched[name] && fieldError
       && !(suppressPromptError && name === 'prompt')
@@ -139,14 +198,14 @@ export const HarnessFields = ({ form, inspector, client, workspace, preferredWor
   </DevScope>
 }
 
-const createHarnessForms = ({ client, workspace, preferredWorkspaceId }) => [{
+const createHarnessForms = ({ client, workspace, preferredWorkspaceId, voiceClient }) => [{
   id: 'harness',
   title: 'Harness',
   icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
     <rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" />
   </svg>,
   component: HarnessFields,
-  componentProps: { client, workspace, preferredWorkspaceId },
+  componentProps: { client, workspace, preferredWorkspaceId, voiceClient },
   submitLabel: 'Send to harness',
   config: { fields: {
     workspaceId: { type: 'select', defaultValue: '', required: true, requiredMessage: 'Choose a workspace' },

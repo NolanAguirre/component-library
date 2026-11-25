@@ -1,6 +1,8 @@
+import createVoiceClient from './voiceClient'
+
 // Plain fetch client for a harness API proxy (e.g. `/vpr/harness-api`).
 // Method names match harness/ui/harness/src/api.js, so the harness UI can pass its own api instead.
-const createHarnessClient = ({ baseUrl }) => {
+const createHarnessClient = ({ baseUrl, voiceBaseUrl }) => {
   const base = baseUrl.replace(/\/$/, '')
   const fail = async (response) => {
     const detail = await response.json().catch(() => null)
@@ -16,6 +18,7 @@ const createHarnessClient = ({ baseUrl }) => {
   const session = id => `/sessions/${encodeURIComponent(id)}`
 
   return {
+    ...createVoiceClient({ voiceBaseUrl }),
     getProviders: () => request('/providers'),
     getPromptTriggers: () => request('/prompt-triggers'),
     listWorkspaces: () => request('/workspaces'),

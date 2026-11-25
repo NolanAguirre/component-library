@@ -1,5 +1,6 @@
 import { createElement } from 'react'
 import createHarnessClient from './harnessClient'
+import createVoiceClient from './voiceClient'
 import SessionExplorer from './sessionExplorer'
 
 const harnessIcon = () => createElement('svg', {
@@ -22,9 +23,19 @@ const harnessIcon = () => createElement('svg', {
  *   baseUrl              {string}  — harness API proxy path for the default fetch client
  *   workspace            {object}  — { name, cwdPatterns: RegExp[], label } used to preselect a workspace
  *   preferredWorkspaceId {string}  — fallback workspace id when nothing matches
+ *   speech               {boolean} — opt into microphone dictation (default false)
+ *   voiceBaseUrl         {string}  — voice API path (default /api/voice), overrides client speech methods
  */
-const createHarnessPlugin = ({ client, baseUrl, workspace, preferredWorkspaceId } = {}) => {
-  const harness = client || createHarnessClient({ baseUrl })
+const createHarnessPlugin = ({ client, baseUrl, workspace, preferredWorkspaceId, speech = false, voiceBaseUrl } = {}) => {
+  const harness = client || createHarnessClient({ baseUrl, voiceBaseUrl })
+  const voiceClient = speech === true
+    ? voiceBaseUrl === undefined && typeof harness.getVoiceConfig === 'function' && typeof harness.transcribeAudio === 'function'
+      ? {
+        getVoiceConfig: options => harness.getVoiceConfig(options),
+        transcribeAudio: (audio, options) => harness.transcribeAudio(audio, options),
+      }
+      : createVoiceClient({ voiceBaseUrl })
+    : null
   return {
     forms: [],
     views: [{
@@ -32,7 +43,7 @@ const createHarnessPlugin = ({ client, baseUrl, workspace, preferredWorkspaceId 
       title: 'Harness',
       icon: harnessIcon(),
       component: SessionExplorer,
-      props: { client: harness, workspace, preferredWorkspaceId },
+      props: { client: harness, workspace, preferredWorkspaceId, voiceClient },
     }],
   }
 }
