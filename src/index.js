@@ -19,6 +19,7 @@ export { default as createHarnessPlugin } from './components/HarnessInspector/ha
 export { default as createHarnessClient } from './components/HarnessInspector/harnessClient'
 export { HarnessFields } from './components/HarnessInspector/harnessForms'
 export { default as SessionExplorer } from './components/HarnessInspector/sessionExplorer'
+export { default as HarnessSettings } from './components/HarnessInspector/harnessSettings'
 export { default as Drawer, DrawerDisplay, withDrawer } from './components/Drawer/drawer'
 export { default as Dropdown } from './components/Dropdown/dropdown'
 export { default as TextArea } from './components/TextArea/textArea'

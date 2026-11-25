@@ -19,8 +19,14 @@ const createHarnessClient = ({ baseUrl, voiceBaseUrl }) => {
 
   return {
     ...createVoiceClient({ voiceBaseUrl }),
+    getConfig: () => request('/config'),
+    getUiSettings: () => request('/ui'),
+    setUiSettings: settings => request('/ui', settings, 'PATCH'),
     getProviders: () => request('/providers'),
     getSessionDefaults: () => request('/session-defaults'),
+    saveSessionDefaults: defaults => request('/session-defaults', defaults, 'PUT'),
+    getRemotes: () => request('/remotes'),
+    setRemotes: config => request('/remotes', config, 'PUT'),
     getPromptTriggers: () => request('/prompt-triggers'),
     listWorkspaces: () => request('/workspaces'),
     listSessions: (workspaceId, includeArchived = false, { orderBy, order, limit, active } = {}) => {

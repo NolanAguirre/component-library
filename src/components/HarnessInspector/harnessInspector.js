@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import createHarnessClient from './harnessClient'
 import createVoiceClient from './voiceClient'
 import SessionExplorer from './sessionExplorer'
+import HarnessSettings from './harnessSettings'
 
 const harnessIcon = () => createElement('svg', {
   width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true,
@@ -10,13 +11,21 @@ const harnessIcon = () => createElement('svg', {
   createElement('path', { d: 'm7 9 3 3-3 3m6 0h4' }),
 )
 
+const settingsIcon = () => createElement('svg', {
+  width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true,
+},
+  createElement('path', { d: 'M4 7h5m4 0h7M4 17h9m4 0h3' }),
+  createElement('circle', { cx: 11, cy: 7, r: 2 }),
+  createElement('circle', { cx: 15, cy: 17, r: 2 }),
+)
+
 /**
- * createHarnessPlugin — harness prompt and session logs for DevInspector.
+ * createHarnessPlugin — harness prompt, session logs and settings for DevInspector.
  *
  *   const { forms, views } = createHarnessPlugin({ baseUrl: '/vpr/harness-api', workspace: { name: 'vpr' } })
  *   <DevInspector forms={forms} views={views}>…</DevInspector>
  *
- * The view has two tabs: Send (the harness prompt) and Logs (sessions and output).
+ * The Harness view has Send and Logs tabs. Harness Settings configures the connected harness.
  *
  * Options:
  *   client               {object}  — harness client (see harnessClient.js); used instead of baseUrl
@@ -44,6 +53,12 @@ const createHarnessPlugin = ({ client, baseUrl, workspace, preferredWorkspaceId,
       icon: harnessIcon(),
       component: SessionExplorer,
       props: { client: harness, workspace, preferredWorkspaceId, voiceClient },
+    }, {
+      id: 'harness-settings',
+      title: 'Harness Settings',
+      icon: settingsIcon(),
+      component: HarnessSettings,
+      props: { client: harness },
     }],
   }
 }
