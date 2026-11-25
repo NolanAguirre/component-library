@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DevScope } from '../DevInspector/devInspector'
 import PromptInput from '../PromptInput/promptInput'
 import Button from '../Button/button'
+import ProviderPicker from './providerPicker'
 import { useFormReady } from '../GenericForm/useFormController'
 import useAudioDictation from '../../lib/useAudioDictation'
 
@@ -73,7 +74,7 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
     }
   }, [voiceClient, dictation.supported, attempt])
   const hasResponse = form.hasResponse
-  // A successful send restores the component prefix and leaves the other fields alone.
+  // A successful send restores the prefix and refreshes defaults for the next session.
   useLayoutEffect(() => {
     if (!hasResponse) {
       handledResponse.current = false
@@ -84,40 +85,49 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
     handledResponse.current = true
     setSuppressPromptError(true)
     setValue('prompt', promptDefaultRef.current)
+    setLoaded(false)
+    setAttempt(value => value + 1)
   }, [hasResponse, setValue])
   useFormReady(form, 'component', loaded && Boolean(provider?.implemented && !provider.error))
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
   useEffect(() => {
     let cancelled = false
-    Promise.all([client.getProviders(), client.listWorkspaces()])
-      .then(([result, { workspaces: nextWorkspaces }]) => {
+    setLoaded(false)
+    setError(null)
+    const defaults = Promise.resolve()
+      .then(() => client.getSessionDefaults())
+      .then(result => {
+        const preset = result?.external
+        if (!preset?.provider || (preset.model !== null && typeof preset.model !== 'string'))
+          throw new Error('The external session preset is missing or invalid')
+        return preset
+      })
+      .catch(err => { throw new Error(`Could not load external session defaults: ${err.message}`) })
+    Promise.all([client.getProviders(), client.listWorkspaces(), defaults])
+      .then(([result, { workspaces: nextWorkspaces }, preset]) => {
         if (cancelled) return
         setProviders(result.providers)
         setWorkspaces(nextWorkspaces)
         const match = preferredWorkspace(nextWorkspaces, workspaceRef.current, preferredWorkspaceId)
-        setValue('workspaceId', match?.id || '')
-        const available = result.providers.filter(item => item.implemented && !item.error)
-        const initial = available.find(item => item.id === 'cursor') || available[0]
-        setValue('provider', initial?.id || '')
-        setValue('model', initial?.models?.[0]?.id || '')
+        setDefault('workspaceId', match?.id || '')
+        setDefault('provider', preset.provider)
+        setDefault('model', preset.model ?? '')
         setLoaded(true)
       })
       .catch(err => { if (!cancelled) setError(err.message) })
     return () => { cancelled = true }
-  }, [attempt, client, preferredWorkspaceId, setValue])
+  }, [attempt, client, preferredWorkspaceId, resetKey, setDefault])
 
   const workspaceLabel = workspace?.label || workspace?.name || 'the workspace'
   return <DevScope id="1gd20wn" state={{ loaded, busy: form.isSubmitting }}>
-    {error && <p role="alert">{error}. Check that the harness service is running.</p>}
-    {!loaded && !error && <p role="status">Loading workspaces and providers…</p>}
+    {error && <p role="alert">{error}. Check the harness service, then refresh options to retry.</p>}
+    {!loaded && !error && <p role="status">Loading external session defaults, workspaces and providers…</p>}
     {loaded && !form.values.workspaceId && <p>Choose a workspace. If {workspaceLabel} is missing, create it in the harness and refresh.</p>}
     {loaded && !provider && <p>No available provider. Check the harness provider configuration and refresh.</p>}
     {provider?.error && <p role="alert">{provider.error}</p>}
     <button type="button" disabled={form.isSubmitting} onClick={() => {
       form.setReady('component', false)
-      form.setValue('provider', '')
-      form.setValue('model', '')
       setLoaded(false)
       setError(null)
       setAttempt(value => value + 1)
@@ -133,29 +143,34 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
       </select>
     </DevScope>
     <DevScope id="44op6ej">
-      <label className="form__label" htmlFor="harness-provider">Provider</label>
-      <select id="harness-provider" className="form__select" value={form.values.provider}
-        disabled={!loaded || form.isSubmitting} onChange={event => {
-          const next = providers.find(item => item.id === event.target.value)
-          form.setValue('provider', next?.id || '')
-          form.setValue('model', next?.models?.[0]?.id || '')
-        }}>
-        <option value="">Choose a provider</option>
-        {providers.map(item => <option key={item.id} value={item.id} disabled={!item.implemented || Boolean(item.error)}>
-          {item.id}{!item.implemented || item.error ? ' (unavailable)' : ''}
-        </option>)}
-      </select>
+      <span className="form__label">Provider</span>
+      <ProviderPicker
+        providers={providers}
+        value={form.values.provider}
+        disabled={!loaded || form.isSubmitting}
+        onChange={next => {
+          form.setValue('provider', next.id)
+          form.setValue('model', '')
+          form.setValue('sessionOverride', true)
+        }}
+      />
     </DevScope>
     <DevScope id="9esxvp5">
       <label className="form__label" htmlFor="harness-model">Model</label>
       <select id="harness-model" className="form__select" value={form.values.model}
         disabled={!loaded || !provider || form.isSubmitting}
-        onChange={event => form.setValue('model', event.target.value)}>
+        onChange={event => {
+          form.setValue('provider', form.values.provider)
+          form.setValue('model', event.target.value)
+          form.setValue('sessionOverride', true)
+        }}>
         <option value="">Provider default</option>
+        {form.values.model && !models.some(model => model.id === form.values.model)
+          && <option value={form.values.model}>{form.values.model}</option>}
         {models.map(model => <option key={model.id} value={model.id}>{model.displayName || model.id}</option>)}
       </select>
     </DevScope>
-    <p>Each submission creates a new session in the selected workspace.</p>
+    <p>Each submission creates a new session in the selected workspace. The external preset applies unless you change the provider or model.</p>
     <DevScope id="l42rkja">
       <label className="form__label" htmlFor="harness-action">Action</label>
       <select id="harness-action" className="form__select" value={form.values.action}
@@ -223,14 +238,14 @@ const createHarnessForms = ({ client, workspace, preferredWorkspaceId, voiceClie
     workspaceId: { type: 'select', defaultValue: '', required: true, requiredMessage: 'Choose a workspace' },
     provider: { type: 'select', defaultValue: '', required: true, requiredMessage: 'Choose a provider' },
     model: { type: 'select', defaultValue: '' },
+    sessionOverride: { type: 'checkbox', defaultValue: false },
     action: { type: 'select', defaultValue: 'run', required: true },
     prompt: { type: 'textarea', defaultValue: '', required: true, requiredMessage: 'Enter a prompt' },
   } },
-  onSubmit: async ({ workspaceId, provider, model, action, prompt }) => {
+  onSubmit: async ({ workspaceId, provider, model, sessionOverride, action, prompt }) => {
     const { session } = await client.createSession({
       workspaceId,
-      provider,
-      model: model || null,
+      ...(sessionOverride ? { provider, model: model || null } : {}),
     })
     try {
       const response = action === 'run'

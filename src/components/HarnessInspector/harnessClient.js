@@ -20,6 +20,7 @@ const createHarnessClient = ({ baseUrl, voiceBaseUrl }) => {
   return {
     ...createVoiceClient({ voiceBaseUrl }),
     getProviders: () => request('/providers'),
+    getSessionDefaults: () => request('/session-defaults'),
     getPromptTriggers: () => request('/prompt-triggers'),
     listWorkspaces: () => request('/workspaces'),
     listSessions: (workspaceId, includeArchived = false, { orderBy, order, limit, active } = {}) => {
@@ -31,8 +32,8 @@ const createHarnessClient = ({ baseUrl, voiceBaseUrl }) => {
       const path = workspaceId ? `/workspaces/${encodeURIComponent(workspaceId)}/sessions` : '/sessions'
       return request(`${path}?${query}`)
     },
-    createSession: ({ workspaceId, provider, model }) =>
-      request(`/workspaces/${encodeURIComponent(workspaceId)}/sessions`, { provider, model }),
+    createSession: ({ workspaceId, provider, model, codex, grok, claude }) =>
+      request(`/workspaces/${encodeURIComponent(workspaceId)}/sessions`, { provider, model, codex, grok, claude }),
     setSessionArchived: (id, archived) => request(session(id), { archived }, 'PATCH'),
     plan: (id, prompt) => request(`${session(id)}/plan`, { prompt }),
     run: (id, { prompt, mode }) => request(`${session(id)}/run`, { prompt, mode }),
