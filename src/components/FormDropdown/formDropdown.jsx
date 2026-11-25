@@ -148,6 +148,13 @@ export const DropdownTypeaheadMenu = ({
   children,
 }) => {
   useLayoutEffect(() => {
+    if (!isOpen || !filterable || keyboardNavigation) return
+
+    // Wait until the portal's menu ref is attached so blur recognizes the input.
+    menuRef?.current?.querySelector('.form-dropdown__filter-input')?.focus()
+  }, [isOpen, filterable, keyboardNavigation, menuRef])
+
+  useLayoutEffect(() => {
     if (!isOpen) return undefined
 
     const anchor = containerRef?.current
@@ -205,7 +212,6 @@ export const DropdownTypeaheadMenu = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={filterPlaceholder}
-              autoFocus={!keyboardNavigation}
             />
             {query && (
               <button className="form-dropdown__filter-clear" type="button" onClick={clearQuery} aria-label="Clear filter">
