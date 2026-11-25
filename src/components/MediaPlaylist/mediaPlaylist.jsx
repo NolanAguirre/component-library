@@ -1,4 +1,4 @@
-import { Children, cloneElement, isValidElement, useState } from 'react'
+import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from 'react'
 import Media from '../Media/media'
 import { withViewSwitch } from '../ViewSwitch/viewSwitch'
 import './styles.css'
@@ -63,30 +63,42 @@ export const MediaPlaylistPlayer = ({
     startTime,
     onTimeUpdate,
     onEnded,
+    mediaAutoPlay,
+    playbackCommand,
+    onPlaybackState,
+    onPlaybackResult,
   } = {},
-}) => (
-  <div className="media-playlist__player">
-    {item && (
-      <Media
-        type="video"
-        {...getMedia(item, index)}
-        variant="full"
-        loop={false}
-        onEnded={() => {
-          onEnded?.()
-          advance()
-        }}
-        idleChrome
-        onPrevious={back}
-        onNext={next}
-        hasPrevious={hasPrevious}
-        hasNext={hasNext}
-        startTime={startTime}
-        onTimeUpdate={onTimeUpdate}
-      />
-    )}
-  </div>
-)
+}) => {
+  const media = item ? getMedia(item, index) : {}
+
+  return (
+    <div className="media-playlist__player">
+      {item && (
+        <Media
+          type="video"
+          {...media}
+          variant="full"
+          loop={false}
+          onEnded={() => {
+            onEnded?.()
+            advance()
+          }}
+          idleChrome
+          onPrevious={back}
+          onNext={next}
+          hasPrevious={hasPrevious}
+          hasNext={hasNext}
+          startTime={startTime}
+          onTimeUpdate={onTimeUpdate}
+          autoPlay={mediaAutoPlay ?? media.autoPlay}
+          playbackCommand={playbackCommand}
+          onPlaybackState={onPlaybackState}
+          onPlaybackResult={onPlaybackResult}
+        />
+      )}
+    </div>
+  )
+}
 
 /**
  * MediaPlaylistControls — previous / next, now playing, and the
@@ -198,6 +210,75 @@ export const MediaPlaylistQueue = ({
   )
 }
 
+const formatPlaybackTime = (value) => {
+  const total = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const seconds = String(total % 60).padStart(2, '0')
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`
+}
+
+// Emits command payloads. The caller supplies IDs, ordering, and transport.
+export const MediaPlaylistRemoteControls = ({ state = {}, onCommand, disabled = false }) => {
+  const [seekDraft, setSeekDraft] = useState(null)
+  const seekDraftRef = useRef(null)
+  useEffect(() => {
+    seekDraftRef.current = null
+    setSeekDraft(null)
+  }, [state.fileId, disabled])
+  const duration = Number.isFinite(state.duration) ? Math.max(0, state.duration) : 0
+  const currentTime = Number.isFinite(state.currentTime) ? Math.max(0, Math.min(state.currentTime, duration)) : 0
+  const paused = state.paused ?? true
+  const unavailable = disabled || !onCommand
+  const commitSeek = () => {
+    const time = seekDraftRef.current
+    seekDraftRef.current = null
+    setSeekDraft(null)
+    if (time !== null && !unavailable) onCommand({ type: 'seek', time })
+  }
+
+  return (
+    <div className="media-playlist__remote-controls">
+      <div className="media-playlist__remote-row">
+        <button type="button" className="media-playlist__button" disabled={unavailable} onClick={() => onCommand({ type: paused ? 'play' : 'pause' })}>
+          {paused ? 'Play' : 'Pause'}
+        </button>
+        <button type="button" className="media-playlist__button" disabled={unavailable} aria-label="Back 10 seconds" onClick={() => onCommand({ type: 'skip', delta: -10 })}>
+          -10
+        </button>
+        <button type="button" className="media-playlist__button" disabled={unavailable} aria-label="Forward 10 seconds" onClick={() => onCommand({ type: 'skip', delta: 10 })}>
+          +10
+        </button>
+        <span className="media-playlist__remote-time">{formatPlaybackTime(currentTime)} / {formatPlaybackTime(duration)}</span>
+      </div>
+      <input
+        className="media-playlist__remote-seek"
+        type="range"
+        min="0"
+        max={duration}
+        step="0.1"
+        value={seekDraft ?? currentTime}
+        disabled={unavailable || !duration}
+        aria-label="Seek"
+        onChange={(event) => {
+          const time = Number(event.target.value)
+          seekDraftRef.current = time
+          setSeekDraft(time)
+        }}
+        onPointerUp={commitSeek}
+        onKeyUp={commitSeek}
+        onBlur={commitSeek}
+        onPointerCancel={() => {
+          seekDraftRef.current = null
+          setSeekDraft(null)
+        }}
+      />
+      {state.buffering && <span className="media-playlist__remote-status" role="status">Buffering…</span>}
+      {state.error && <span className="media-playlist__remote-error" role="alert">{state.error}</span>}
+    </div>
+  )
+}
+
 // ── Display ─────────────────────────────────────────────────
 
 /**
@@ -227,6 +308,10 @@ export const MediaPlaylistDisplay = ({
   startTime,
   onTimeUpdate,
   onEnded,
+  mediaAutoPlay,
+  playbackCommand,
+  onPlaybackState,
+  onPlaybackResult,
   className,
   children,
 }) => {
@@ -240,7 +325,7 @@ export const MediaPlaylistDisplay = ({
   const mediaPlaylist = {
     items, item, index, count, select, next, back, hasPrevious, hasNext, advance,
     isAutoPlay, toggleAutoPlay, isQueueOpen, toggleQueue, getMedia, getItemKey, getTitle,
-    startTime, onTimeUpdate, onEnded,
+    startTime, onTimeUpdate, onEnded, mediaAutoPlay, playbackCommand, onPlaybackState, onPlaybackResult,
   }
 
   const parts = children ?? [
@@ -288,8 +373,8 @@ const MediaPlaylistWithViewSwitch = withViewSwitch(withMediaPlaylist(MediaPlayli
  * Supports defaultIndex, controlled index + onSelect, loop,
  * defaultAutoPlay, defaultQueueOpen, startTime, onTimeUpdate, and onEnded.
  */
-const MediaPlaylist = ({ items = [], ...props }) => (
-  <MediaPlaylistWithViewSwitch items={items} count={items.length} {...props} />
-)
+const MediaPlaylist = ({ items = [], ...props }) => {
+  return <MediaPlaylistWithViewSwitch items={items} count={items.length} {...props} />
+}
 
 export default MediaPlaylist

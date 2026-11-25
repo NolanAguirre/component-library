@@ -172,6 +172,199 @@ const formatTime = (value) => {
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`
 }
 
+const getPlaybackError = (error) => {
+  return error?.name === 'NotAllowedError'
+    ? 'Tap play on this player to allow playback, then try again.'
+    : error?.message || 'Unable to play this media.'
+}
+
+const useMediaPlayback = (elementRef, src, variant, playbackCommand, onPlaybackState, onPlaybackResult) => {
+  const callbacksRef = useRef({ onPlaybackState, onPlaybackResult })
+  callbacksRef.current = { onPlaybackState, onPlaybackResult }
+  const commandRef = useRef(playbackCommand)
+  commandRef.current = playbackCommand
+  const handledRef = useRef(new Set())
+  const sequenceRef = useRef(null)
+  const statusRef = useRef({ buffering: false, error: null, playing: false })
+  const publishRef = useRef(() => {})
+
+  const reportError = (error) => {
+    statusRef.current.error = getPlaybackError(error)
+    statusRef.current.buffering = false
+    publishRef.current()
+  }
+
+  useEffect(() => {
+    const element = elementRef.current
+    if (!element || variant !== 'full') return undefined
+    statusRef.current = { buffering: false, error: null, playing: false }
+    const publish = () => {
+      callbacksRef.current.onPlaybackState?.({
+        currentTime: Number.isFinite(element.currentTime) ? element.currentTime : 0,
+        duration: Number.isFinite(element.duration) ? element.duration : 0,
+        paused: element.paused,
+        buffering: statusRef.current.buffering,
+        ended: element.ended,
+        error: statusRef.current.error,
+      })
+    }
+    publishRef.current = publish
+    const onEvent = (event) => {
+      const status = statusRef.current
+      if (['waiting', 'stalled', 'seeking', 'loadstart'].includes(event.type)) {
+        status.buffering = true
+        status.playing = false
+      }
+      if (['playing', 'canplay', 'seeked', 'pause', 'ended', 'error', 'emptied'].includes(event.type)) status.buffering = false
+      if (['pause', 'ended', 'error', 'emptied'].includes(event.type)) status.playing = false
+      if (['playing', 'loadstart', 'emptied'].includes(event.type)) status.error = null
+      if (event.type === 'playing') status.playing = true
+      if (event.type === 'error') status.error = element.error?.message || 'Unable to load this media.'
+      publish()
+    }
+    const events = ['play', 'playing', 'pause', 'ended', 'waiting', 'stalled', 'seeking', 'seeked', 'loadedmetadata', 'durationchange', 'canplay', 'error', 'emptied', 'loadstart']
+    events.forEach((event) => element.addEventListener(event, onEvent))
+    let lastHeartbeat = Date.now()
+    const timer = setInterval(() => {
+      const now = Date.now()
+      if (now - lastHeartbeat < (element.paused ? 3000 : 1000)) return
+      lastHeartbeat = now
+      publish()
+    }, 1000)
+    publish()
+    return () => {
+      events.forEach((event) => element.removeEventListener(event, onEvent))
+      clearInterval(timer)
+      publishRef.current = () => {}
+    }
+  }, [elementRef, src, variant])
+
+  useEffect(() => {
+    const command = commandRef.current
+    if (!command || handledRef.current.has(command.id)) return undefined
+    const element = elementRef.current
+    let active = true
+    let started = false
+    let finished = false
+    let timer
+    let cancelWait = () => {}
+    let requestedPlay = false
+    const finish = (error, cancelled = false) => {
+      if (finished || !started) return
+      finished = true
+      clearTimeout(timer)
+      cancelWait(error || new Error('Command completed.'))
+      if (error && requestedPlay) element?.pause()
+      if (error && !cancelled) reportError(error)
+      callbacksRef.current.onPlaybackResult?.({
+        id: command.id,
+        status: error ? 'failed' : 'applied',
+        ...(error ? { error: getPlaybackError(error) } : {}),
+      })
+    }
+    const waitFor = (events, predicate, action) => new Promise((resolve, reject) => {
+      const cleanup = () => {
+        events.forEach((event) => element.removeEventListener(event, check))
+        element.removeEventListener('error', fail)
+        cancelWait = () => {}
+      }
+      const fail = (error) => {
+        cleanup()
+        reject(error instanceof Error ? error : new Error(element.error?.message || 'Unable to load this media.'))
+      }
+      const check = () => {
+        if (!active || finished || !predicate()) return
+        cleanup()
+        resolve()
+      }
+      cancelWait = fail
+      events.forEach((event) => element.addEventListener(event, check))
+      element.addEventListener('error', fail)
+      try {
+        action?.()
+        if (!action) check()
+      } catch (error) {
+        fail(error)
+      }
+    })
+    // Defer application so a discarded effect never consumes a command ID.
+    Promise.resolve().then(async () => {
+      if (!active) return
+      started = true
+      handledRef.current.add(command.id)
+      try {
+        if (command.id === undefined || command.id === null) throw new Error('Playback command requires an id.')
+        if (!element || variant !== 'full') throw new Error('No full media player is available.')
+        if (!['play', 'pause', 'seek', 'skip', 'load'].includes(command.type)) throw new Error('Unknown playback command.')
+        const expiresAt = command.expiresAt == null ? Infinity : typeof command.expiresAt === 'number' ? command.expiresAt : Date.parse(command.expiresAt)
+        if (Number.isNaN(expiresAt) || expiresAt <= Date.now()) throw new Error('Playback command expired.')
+        const source = new URL(src, document.baseURI).href
+        const isCurrentSource = () => new URL(element.currentSrc || element.src, document.baseURI).href === source
+        if (command.src != null && new URL(command.src, document.baseURI).href !== source) throw new Error('Playback command targets different media.')
+        if (command.sequence != null) {
+          if (!Number.isFinite(command.sequence)) throw new Error('Playback sequence must be a number.')
+          if (sequenceRef.current !== null && command.sequence <= sequenceRef.current) throw new Error('Playback command was superseded.')
+          sequenceRef.current = command.sequence
+        }
+        statusRef.current.error = null
+        publishRef.current()
+        timer = setTimeout(() => finish(new Error(expiresAt <= Date.now() ? 'Playback command expired.' : 'Playback command timed out.')), Math.min(20000, expiresAt - Date.now()))
+        const assertActive = () => {
+          if (!active || finished) throw new Error('Playback command was superseded.')
+          if (expiresAt <= Date.now()) throw new Error('Playback command expired.')
+        }
+        if (element.error) throw new Error(element.error.message || 'Unable to load this media.')
+        if (command.type === 'pause') {
+          element.pause()
+          if (!element.paused) throw new Error('Unable to pause this media.')
+        }
+        if (['seek', 'skip', 'load'].includes(command.type)) {
+          if (command.type === 'load') element.pause()
+          if (element.readyState < 1 || !isCurrentSource()) await waitFor(['loadedmetadata'], () => element.readyState >= 1 && isCurrentSource())
+          assertActive()
+          const requestedTime = command.type === 'skip' ? element.currentTime + command.delta : command.type === 'load' ? command.time ?? 0 : command.time
+          if (!Number.isFinite(requestedTime)) throw new Error('Playback time or delta must be a finite number.')
+          const time = Math.max(0, Math.min(requestedTime, Number.isFinite(element.duration) ? element.duration : Infinity))
+          if (element.seeking || Math.abs(element.currentTime - time) > 0.01) {
+            await waitFor(['seeked'], () => isCurrentSource() && !element.seeking && Math.abs(element.currentTime - time) < 0.1, () => {
+              element.currentTime = time
+            })
+          }
+          assertActive()
+        }
+        if (command.type === 'play' || (command.type === 'load' && !command.paused)) {
+          requestedPlay = true
+          // An already-playing element is fulfilled only if its playing event was observed.
+          if (!(isCurrentSource() && statusRef.current.playing && !element.paused && !element.seeking && element.readyState >= 3)) {
+            await waitFor(['playing'], () => isCurrentSource() && !element.paused && !element.seeking && element.readyState >= 3, () => {
+              const pending = element.play()
+              pending?.catch((error) => {
+                if (active && !finished) finish(error)
+              })
+            })
+          }
+          assertActive()
+        }
+        if (command.type === 'load' && command.paused) {
+          element.pause()
+          if (!element.paused) throw new Error('Unable to pause this media.')
+        }
+        publishRef.current()
+        finish()
+      } catch (error) {
+        if (active && !finished) finish(error)
+      }
+    })
+    return () => {
+      active = false
+      finish(new Error('Playback command was superseded or the player was removed.'), true)
+      clearTimeout(timer)
+    }
+  }, [elementRef, src, variant, playbackCommand?.id, playbackCommand?.sequence])
+
+  return { reportError }
+}
+
 const MediaVideo = ({
   src,
   poster,
@@ -186,9 +379,13 @@ const MediaVideo = ({
   hasNext = false,
   startTime,
   onTimeUpdate,
+  playbackCommand,
+  onPlaybackState,
+  onPlaybackResult,
 }) => {
   const playPromiseRef = useRef(null)
   const videoRef = useRef(null)
+  const { reportError } = useMediaPlayback(videoRef, src, variant, playbackCommand, onPlaybackState, onPlaybackResult)
   const soughtSrcRef = useRef(null)
   const startTimeRef = useRef(startTime)
   startTimeRef.current = startTime
@@ -264,7 +461,7 @@ const MediaVideo = ({
       if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return
       const stage = stageRef.current
       const video = videoRef.current
-      if (!stage || !video || isTyping(event.target)) return
+      if (!stage || !video || stage.closest('[hidden], [inert]') || isTyping(event.target)) return
       const inFullscreen = document.fullscreenElement === stage || document.fullscreenElement === video
       const inside = stage.contains(event.target)
       const onControl = event.target?.closest?.('button, a, input, textarea, select, [contenteditable="true"]')
@@ -277,7 +474,7 @@ const MediaVideo = ({
       event.preventDefault()
       event.stopPropagation()
       if (isSpace) {
-        if (video.paused) video.play()?.catch(() => {})
+        if (video.paused) video.play()?.catch(reportError)
         else video.pause()
         return
       }
@@ -292,7 +489,7 @@ const MediaVideo = ({
   useEffect(() => {
     if (variant !== 'full' || !src) return undefined
     const video = videoRef.current
-    if (!video || soughtSrcRef.current === src) return undefined
+    if (!video || soughtSrcRef.current === src || playbackCommand) return undefined
 
     const apply = () => {
       if (soughtSrcRef.current === src) return
@@ -363,7 +560,7 @@ const MediaVideo = ({
     const togglePlay = () => {
       const video = videoRef.current
       if (!video) return
-      if (video.paused) video.play()?.catch(() => {})
+      if (video.paused) video.play()?.catch(reportError)
       else video.pause()
     }
 
@@ -580,7 +777,9 @@ const MediaVideo = ({
   )
 }
 
-const MediaAudio = ({ src, extension, variant, autoPlay = true }) => {
+const MediaAudio = ({ src, extension, variant, autoPlay = true, playbackCommand, onPlaybackState, onPlaybackResult }) => {
+  const audioRef = useRef(null)
+  useMediaPlayback(audioRef, src, variant, playbackCommand, onPlaybackState, onPlaybackResult)
   if (!src) {
     return (
       <div className="media__placeholder">
@@ -598,7 +797,7 @@ const MediaAudio = ({ src, extension, variant, autoPlay = true }) => {
         )}
       </div>
       {variant === 'full' && (
-        <audio src={src} className="media__audio" controls autoPlay={autoPlay} />
+        <audio ref={audioRef} src={src} className="media__audio" controls autoPlay={autoPlay} />
       )}
     </>
   )
@@ -661,6 +860,9 @@ const Media = ({
   hasNext = false,
   startTime,
   onTimeUpdate,
+  playbackCommand,
+  onPlaybackState,
+  onPlaybackResult,
 }) => {
   const Renderer = RENDERERS[type] || RENDERERS.image
 
@@ -672,7 +874,7 @@ const Media = ({
 
   return (
     <div className={`media media--${type} media--${variant}${!src ? ' media--empty' : ''}${className ? ` ${className}` : ''}`}>
-      <Renderer src={src} alt={alt} variant={variant} extension={extension} poster={poster} magnify={magnify} autoPlay={autoPlay} loop={loop} onEnded={onEnded} idleChrome={idleChrome} onPrevious={onPrevious} onNext={onNext} hasPrevious={hasPrevious} hasNext={hasNext} startTime={startTime} onTimeUpdate={onTimeUpdate} />
+      <Renderer src={src} alt={alt} variant={variant} extension={extension} poster={poster} magnify={magnify} autoPlay={autoPlay} loop={loop} onEnded={onEnded} idleChrome={idleChrome} onPrevious={onPrevious} onNext={onNext} hasPrevious={hasPrevious} hasNext={hasNext} startTime={startTime} onTimeUpdate={onTimeUpdate} playbackCommand={playbackCommand} onPlaybackState={onPlaybackState} onPlaybackResult={onPlaybackResult} />
       {enhanced}
     </div>
   )

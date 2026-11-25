@@ -16,6 +16,7 @@ const createHarnessClient = ({ baseUrl, voiceBaseUrl }) => {
     return response.json()
   }
   const session = id => `/sessions/${encodeURIComponent(id)}`
+  const modelSettingsPath = workspaceId => `/model-settings${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''}`
 
   return {
     ...createVoiceClient({ voiceBaseUrl }),
@@ -25,6 +26,8 @@ const createHarnessClient = ({ baseUrl, voiceBaseUrl }) => {
     getProviders: () => request('/providers'),
     getSessionDefaults: () => request('/session-defaults'),
     saveSessionDefaults: defaults => request('/session-defaults', defaults, 'PUT'),
+    getModelSettings: workspaceId => request(modelSettingsPath(workspaceId)),
+    patchModelSettings: (workspaceId, values) => request(modelSettingsPath(workspaceId), { values }, 'PATCH'),
     getRemotes: () => request('/remotes'),
     setRemotes: config => request('/remotes', config, 'PUT'),
     getPromptTriggers: () => request('/prompt-triggers'),

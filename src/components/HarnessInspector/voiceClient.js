@@ -14,6 +14,7 @@ const createVoiceClient = ({ voiceBaseUrl = '/api/voice' } = {}) => {
 
   return {
     getVoiceConfig: ({ signal } = {}) => request('/config', { signal, cache: 'no-store' }),
+    getTtsVoices: ({ signal } = {}) => request('/voices', { signal, cache: 'no-store' }),
     transcribeAudio: (audio, { signal } = {}) => request('/transcriptions', {
       method: 'POST',
       headers: { 'Content-Type': audio.type },

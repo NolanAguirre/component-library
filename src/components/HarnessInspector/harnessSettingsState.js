@@ -53,12 +53,13 @@ export const useSettingsResource = (client, load, persist) => {
 export const loadGeneral = async client => {
   const [config, { settings }] = await Promise.all([client.getConfig(), client.getUiSettings()])
   if (!config || !settings) throw new Error('Harness returned incomplete general settings')
-  return { config, settings }
+  const ttsSpeed = Number.isFinite(settings.ttsSpeed) && settings.ttsSpeed >= 0.5 && settings.ttsSpeed <= 2 ? settings.ttsSpeed : 1
+  return { config, settings: { ...settings, ttsSpeed, ttsVoice: settings.ttsVoice || '', ttsSpeakerId: settings.ttsSpeakerId ?? '' } }
 }
 
 export const saveGeneral = async (client, data) => {
-  const { sessionNaming, audioAutoSubmit, transcriptFontSize, maxSubagentDepth } = data.settings
-  const { settings } = await client.setUiSettings({ sessionNaming, audioAutoSubmit, transcriptFontSize, maxSubagentDepth })
+  const { sessionNaming, audioAutoSubmit, transcriptFontSize, maxSubagentDepth, ttsSpeed, ttsVoice, ttsSpeakerId } = data.settings
+  const { settings } = await client.setUiSettings({ sessionNaming, audioAutoSubmit, transcriptFontSize, maxSubagentDepth, ttsSpeed, ttsVoice, ttsSpeakerId })
   if (!settings) throw new Error('Harness did not return saved settings. Reload before retrying.')
   return { data: { ...data, settings: { ...data.settings, ...settings } }, notice: 'General settings saved in Harness.' }
 }
@@ -121,7 +122,7 @@ export const loadRemotes = async client => {
 }
 
 export const saveRemotes = async (client, data) => {
-  const result = await client.saveRemotes({
+  const result = await client.setRemotes({
     ...data,
     self: data.self.trim() || null,
     resolver: data.resolver.trim() || null,
@@ -144,6 +145,24 @@ export const saveDefaults = async (client, data) => {
   const defaults = await client.saveSessionDefaults(data.defaults)
   if (!defaults?.harness || !defaults.external) throw new Error('Harness did not return saved defaults. Reload before retrying.')
   return { data: { ...data, defaults: { ...data.defaults, ...defaults } }, notice: 'Session defaults saved.' }
+}
+
+export const loadModelWorkspaces = async client => {
+  const result = await client.listWorkspaces()
+  if (!Array.isArray(result?.workspaces)) throw new Error('Harness returned no workspace list')
+  return result.workspaces.filter(workspace => !workspace.deleted)
+}
+
+export const loadModelSettings = async client => {
+  const [config, catalog] = await Promise.all([client.getModelSettings(), client.getProviders()])
+  if (!Array.isArray(config?.settings) || !Array.isArray(catalog?.providers)) throw new Error('Harness returned incomplete workflow settings or providers')
+  return { ...config, providers: catalog.providers, changes: {} }
+}
+
+export const saveModelSettings = async (client, data) => {
+  const config = await client.saveModelSettings(data.changes)
+  if (!Array.isArray(config?.settings)) throw new Error('Harness did not return saved workflow settings. Reload before retrying.')
+  return { data: { ...data, ...config, changes: {} }, notice: 'Workflow models saved.' }
 }
 
 export const PROVIDER_OPTIONS = {

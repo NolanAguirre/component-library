@@ -58,7 +58,7 @@ const createHarnessPlugin = ({ client, baseUrl, workspace, preferredWorkspaceId,
       title: 'Harness Settings',
       icon: settingsIcon(),
       component: HarnessSettings,
-      props: { client: harness },
+      props: { client: harness, workspace, preferredWorkspaceId },
     }],
   }
 }

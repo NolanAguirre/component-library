@@ -1,0 +1,29 @@
+.tts-voice-settings,
+.tts-voice-settings__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.tts-voice-settings .form__select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+
+.tts-voice-settings .form__label,
+.tts-voice-settings__hint {
+  margin: 0;
+}
+
+.tts-voice-settings__hint {
+  color: inherit;
+  opacity: 0.75;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.tts-voice-settings .button {
+  align-self: flex-start;
+}

@@ -1,14 +1,17 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import Button from '../Button/button'
 import { FormInput, FormLabel, FormSelect } from '../Form/form'
 import FormRange from '../FormRange/formRange'
 import FormToggle from '../FormToggle/formToggle'
+import TtsVoiceSettings from '../TtsVoiceSettings/ttsVoiceSettings'
 import { Tab, TabList, TabsDisplay } from '../Tabs/tabs'
 import {
   HOTKEY_ACTIONS, PROVIDER_OPTIONS, formatHotkey, hotkeyFromEvent, optionFields,
   loadDefaults, loadGeneral, loadHotkeys, loadRemotes,
   saveDefaults, saveGeneral, saveHotkeys, saveRemotes, useSettingsResource,
+  loadModelWorkspaces, loadModelSettings, saveModelSettings,
 } from './harnessSettingsState'
+import { preferredWorkspace } from './harnessForms'
 import './harnessSettings.css'
 
 const SettingsField = ({ label, hint, children }) => {
@@ -92,6 +95,15 @@ const GeneralSettings = ({ client }) => {
             {(name, description) => <FormToggle disabled={resource.saving} aria-describedby={description}
               field={{ name, value: data.settings.audioAutoSubmit, onChange: event => change('audioAutoSubmit', event.target.checked) }} />}
           </SettingsField>
+          <SettingsField label="Text-to-speech speed" hint="1× is normal. Higher is faster. Applies to all new speech, including read-aloud and briefings.">
+            {(name, description) => <FormRange min={0.5} max={2} step={0.1} showValue={false} aria-describedby={description}
+              aria-valuetext={`${data.settings.ttsSpeed} times normal speed`}
+              field={{ name, value: data.settings.ttsSpeed, onChange: event => change('ttsSpeed', Number(event.target.value)) }} />}
+          </SettingsField>
+          <p className="harness-settings__value">{data.settings.ttsSpeed}×</p>
+          <TtsVoiceSettings client={client} voice={data.settings.ttsVoice} speakerId={data.settings.ttsSpeakerId}
+            disabled={resource.saving}
+            onChange={patch => resource.change({ ...data, settings: { ...data.settings, ...patch } })} />
           <SettingsField label="Transcript and prompt text size" hint="12–24 pixels in Harness.">
             {(name, description) => <FormRange min={12} max={24} step={1} showValue={false} aria-describedby={description}
               field={{ name, value: data.settings.transcriptFontSize, onChange: event => change('transcriptFontSize', Math.round(event.target.value)) }} />}
@@ -311,7 +323,115 @@ const SessionDefaults = ({ client }) => {
   )
 }
 
-const HarnessSettings = ({ client }) => {
+const WorkflowModelFields = ({ client }) => {
+  const resource = useSettingsResource(client, loadModelSettings, saveModelSettings)
+  const { data } = resource
+  const change = (id, value) => resource.change({ ...data, changes: { ...data.changes, [id]: value } })
+  const groups = new Map()
+  for (const setting of data?.settings || []) {
+    const label = setting.group || 'Workflow models'
+    if (!groups.has(label)) groups.set(label, [])
+    groups.get(label).push(setting)
+  }
+
+  return (
+    <form className="harness-settings__section column" onSubmit={event => {
+      event.preventDefault()
+      resource.save()
+    }}>
+      <Feedback resource={resource} label="workflow models" />
+      {data && !resource.loading && <fieldset className="harness-settings__fields column" disabled={resource.saving}>
+        {[...groups].map(([group, entries]) => {
+          return (
+            <section key={group} className="harness-settings__section column" aria-label={group}>
+              <h3 className="harness-settings__heading">{group}</h3>
+              {entries.map(setting => {
+                const changed = Object.hasOwn(data.changes, setting.id)
+                const value = changed ? data.changes[setting.id] || setting.default : setting.value
+                const inherited = value.model === 'inherit'
+                const available = data.providers.filter(provider => provider.implemented && !provider.error
+                  && (!setting.supportedProviders || setting.supportedProviders.includes(provider.id))
+                  && !(provider.id === 'grok' && setting.mode && setting.mode !== 'agent'))
+                const provider = data.providers.find(item => item.id === value.provider)
+                const models = provider?.models || []
+                const model = models.find(item => item.id === value.model) || models.find(item => item.isDefault) || models[0]
+                const options = { ...PROVIDER_OPTIONS[value.provider], ...value[value.provider] }
+                const overridden = changed ? data.changes[setting.id] !== null : Object.hasOwn(data.values || {}, setting.id)
+                const update = next => change(setting.id, next)
+                return (
+                  <section key={setting.id} className="harness-settings__preset card-section column" aria-label={setting.label}>
+                    <h4 className="harness-settings__heading">{setting.label}</h4>
+                    {setting.description && <p className="harness-settings__hint">{setting.description}</p>}
+                    <SettingsSelect label="Provider" value={inherited ? 'inherit' : value.provider}
+                      options={[
+                        ...(setting.allowInherit ? [['inherit', 'Inherit parent provider and model']] : []),
+                        ...available.map(item => [item.id, item.displayName || item.name || item.id]),
+                      ]}
+                      onChange={next => update(next === 'inherit' ? { model: 'inherit' } : { provider: next, model: null })} />
+                    {inherited ? <p className="harness-settings__hint">Uses the parent’s provider, model, and options when this call starts.</p> : <>
+                      <SettingsSelect label="Model" value={value.model || ''}
+                        options={[
+                          ['', 'Provider default'],
+                          ...models.map(item => [item.id, item.displayName || item.id]),
+                        ]}
+                        onChange={next => update({ ...value, model: next || null,
+                          ...(value[value.provider] ? { [value.provider]: { ...value[value.provider], reasoningEffort: '' } } : {}),
+                        })} />
+                      {optionFields(value.provider, model).map(field => {
+                        return <SettingsSelect key={field.key} label={field.label} value={options[field.key] ?? ''} options={field.options}
+                          onChange={next => update({ ...value, [value.provider]: { ...value[value.provider], [field.key]: next } })} />
+                      })}
+                      {!available.some(item => item.id === value.provider) && <p className="harness-settings__warning" role="status">
+                        {provider?.error || `${value.provider} is unavailable for this call.`}
+                      </p>}
+                      {value.model && !models.some(item => item.id === value.model) && <p className="harness-settings__warning">The saved model is not in the current catalog.</p>}
+                    </>}
+                    <div className="harness-settings__actions row">
+                      <Button type="button" variant="ghost" size="sm" disabled={!overridden}
+                        aria-label={`Reset ${setting.label} to its registered default`} onClick={() => change(setting.id, null)}>Reset to default</Button>
+                      {!overridden && <span className="harness-settings__hint">Using registered default</span>}
+                    </div>
+                  </section>
+                )
+              })}
+            </section>
+          )
+        })}
+        {!data.settings.length && <p className="harness-settings__hint">No workflow model settings are registered.</p>}
+        <SaveActions resource={resource} label="Save workflow models" />
+      </fieldset>}
+    </form>
+  )
+}
+
+const WorkflowModels = ({ client, workspace, preferredWorkspaceId }) => {
+  const scopes = useSettingsResource(client, loadModelWorkspaces, null)
+  const [selection, setSelection] = useState(null)
+  const selected = selection?.client === client ? selection.id : null
+  const workspaceId = selected ?? preferredWorkspace(scopes.data || [], workspace, preferredWorkspaceId)?.id ?? ''
+  const scopedClient = useMemo(() => ({
+    getProviders: () => client.getProviders(),
+    getModelSettings: () => client.getModelSettings(workspaceId),
+    saveModelSettings: values => client.patchModelSettings(workspaceId, values),
+  }), [client, workspaceId])
+  return (
+    <section className="harness-settings__section column" aria-label="Workflow models">
+      <p className="harness-settings__hint">Settings come from the available plugins and internal services. Changes apply to future calls. Per-run choices take priority.</p>
+      <Feedback resource={scopes} label="workspaces" />
+      {!scopes.loading && <>
+        <SettingsSelect label="Plugin workspace" value={workspaceId}
+          hint="Choose which workspace’s plugins to show. Saved choices apply globally to each registered setting."
+          options={[
+            ['', 'Global plugins'],
+            ...(scopes.data || []).map(item => [item.id, item.name || item.cwd || item.id]),
+          ]} onChange={id => setSelection({ client, id })} />
+        <WorkflowModelFields client={scopedClient} />
+      </>}
+    </section>
+  )
+}
+
+const HarnessSettings = ({ client, workspace, preferredWorkspaceId }) => {
   const [tab, setTab] = useState(0)
   return (
     <div className="harness-settings column" data-hotkeys-ignore>
@@ -322,12 +442,14 @@ const HarnessSettings = ({ client }) => {
           <Tab>Hotkeys</Tab>
           <Tab>Remotes</Tab>
           <Tab>Session defaults</Tab>
+          <Tab>Workflow models</Tab>
         </TabList>
       </TabsDisplay>
       <div hidden={tab !== 0} role="tabpanel" aria-label="General"><GeneralSettings client={client} /></div>
       <div hidden={tab !== 1} role="tabpanel" aria-label="Hotkeys"><HotkeySettings client={client} active={tab === 1} /></div>
       <div hidden={tab !== 2} role="tabpanel" aria-label="Remotes"><RemoteSettings client={client} /></div>
       <div hidden={tab !== 3} role="tabpanel" aria-label="Session defaults"><SessionDefaults client={client} /></div>
+      {tab === 4 && <div role="tabpanel" aria-label="Workflow models"><WorkflowModels client={client} workspace={workspace} preferredWorkspaceId={preferredWorkspaceId} /></div>}
     </div>
   )
 }

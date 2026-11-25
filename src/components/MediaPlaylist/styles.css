@@ -190,3 +190,41 @@
     border-left: none;
   }
 }
+
+.media-playlist__remote-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 0.0625rem solid #374151;
+  border-radius: 0.375rem;
+  background: #111827;
+  color: #e5e7eb;
+}
+
+.media-playlist__remote-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.media-playlist__remote-seek {
+  width: 100%;
+  margin: 0;
+  accent-color: #3b82f6;
+}
+
+.media-playlist__remote-time,
+.media-playlist__remote-status,
+.media-playlist__remote-error {
+  font-size: 0.875rem;
+}
+
+.media-playlist__remote-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.media-playlist__remote-error {
+  color: #fca5a5;
+}
