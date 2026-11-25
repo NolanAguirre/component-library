@@ -1,4 +1,5 @@
 import { Children, cloneElement, isValidElement } from 'react'
+import { DevScope } from '../DevInspector/devInspector.jsx'
 import { withViewSwitch } from '../ViewSwitch/viewSwitch'
 import './styles.css'
 
@@ -65,10 +66,10 @@ export const TabList = ({ tabs = {}, children }) => {
  * Receives tabs:{ index, select } from TabList via cloneElement.
  * tabIndex is the positional index of this tab in the list.
  */
-export const Tab = ({ tabs: { index, select } = {}, tabIndex = 0, children }) => {
+export const Tab = ({ tabs: { index, select } = {}, tabIndex = 0, devId, children }) => {
   const isActive = index === tabIndex
 
-  return (
+  const node = (
     <button
       type="button"
       role="tab"
@@ -79,6 +80,8 @@ export const Tab = ({ tabs: { index, select } = {}, tabIndex = 0, children }) =>
       {children}
     </button>
   )
+
+  return devId ? <DevScope id={devId} state={{ active: isActive }}>{node}</DevScope> : node
 }
 
 /**
