@@ -1,0 +1,14 @@
+::highlight(audio-speech-sentence) {
+  background-color: var(--audio-speech-background, #facc1566);
+  color: var(--audio-speech-color, inherit);
+}
+
+::highlight(audio-speech-word) {
+  background-color: var(--audio-speech-word-background, #bae6fd);
+  color: var(--audio-speech-word-color, inherit);
+}
+
+.audio-speech__sentence {
+  background-color: var(--audio-speech-background, #facc1566);
+  color: var(--audio-speech-color, inherit);
+}

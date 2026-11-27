@@ -1,54 +1,61 @@
 import { useEffect, useRef, useState } from 'react'
-import { prepareSpeechLinks } from '../../../services/voice/speechLinks.mjs'
-import { prepareSpeechMarkdown } from '../../../services/voice/speechMarkdown.mjs'
+import speechChunks from './speechChunks'
+import createSpeechHighlight from './speechHighlight'
+import { validateSpeechSegments } from './decodeSpeech'
+import './audioSpeech.css'
 
-const speechChunks = text => {
-  const chunks = []
-  let remaining = prepareSpeechMarkdown(prepareSpeechLinks(text)).trim()
-  while (remaining) {
-    // 4000 UTF-16 units also stay below the 16000-byte UTF-8 limit.
-    let end = Math.min(remaining.length, 4000)
-    if (end < remaining.length) {
-      const boundary = remaining.slice(0, end).search(/\s+\S*$/)
-      if (boundary > end / 2) end = boundary
-      // Never separate a label from its canonical link marker.
-      for (const match of remaining.matchAll(/\[(?:\\.|[^\]\\])*\]\(speech-link\)/g)) {
-        if (match.index >= end) break
-        if (match.index + match[0].length > end) {
-          end = match.index || match[0].length
-          break
-        }
-      }
-      const last = remaining.charCodeAt(end - 1)
-      if (last >= 0xD800 && last <= 0xDBFF) end -= 1
-    }
-    chunks.push(remaining.slice(0, end))
-    remaining = remaining.slice(end).trimStart()
-  }
-  return chunks
+const idleState = () => ({ status: '', paused: false, currentSentence: null, currentWord: null })
+
+const freezeSources = (input, nextText) => {
+  const sources = typeof input === 'string'
+    ? [{ sourceId: 'text', text: input }, { sourceId: 'nextText', text: nextText }]
+    : input?.sources || []
+  return Object.freeze(sources.filter(source => typeof source?.text === 'string' && source.text.trim()).map(source => Object.freeze({
+    sourceId: source.sourceId,
+    text: source.text,
+    mappings: Object.freeze((source.mappings || []).map(mapping => Object.freeze({ ...mapping }))),
+  })))
 }
 
-const createPlayback = ({ onChange, readingStatus }) => {
+const createPlayback = ({ onChange, onInvalid, readingStatus }) => {
   const controller = new AbortController()
   const audio = new Audio()
   const waiting = new Set()
+  const highlight = createSpeechHighlight({ onInvalid })
   let url = null
   let cancelPlayback = null
   let startPlayback = null
   let paused = false
   let phase = 'Preparing speech…'
+  let currentSentence = null
+  let currentWord = null
   let attempt = 0
+  let frame = null
 
-  const notify = () => onChange({ paused, status: paused ? 'Paused' : phase })
+  const notify = () => onChange({ paused, status: paused ? 'Paused' : phase, currentSentence, currentWord })
+
+  const cancelFrame = () => {
+    if (frame !== null) globalThis.cancelAnimationFrame?.(frame)
+    frame = null
+  }
 
   const release = () => {
     attempt += 1
     startPlayback = null
+    cancelFrame()
+    audio.onplaying = null
+    audio.onpause = null
+    audio.ontimeupdate = null
+    audio.onseeking = null
+    audio.onseeked = null
     audio.pause()
     audio.removeAttribute('src')
     audio.load()
     if (url) URL.revokeObjectURL(url)
     url = null
+    currentSentence = null
+    currentWord = null
+    highlight.clear()
   }
 
   const wake = () => {
@@ -65,12 +72,14 @@ const createPlayback = ({ onChange, readingStatus }) => {
     if (controller.signal.aborted || paused) return
     paused = true
     attempt += 1
+    cancelFrame()
     audio.pause()
     notify()
   }
 
   const resume = () => {
     if (controller.signal.aborted || !paused) return
+    if (!highlight.validate()) return
     paused = false
     notify()
     startPlayback?.()
@@ -82,6 +91,7 @@ const createPlayback = ({ onChange, readingStatus }) => {
     wake()
     if (cancelPlayback) cancelPlayback()
     else release()
+    highlight.stop()
   }
 
   const prepare = () => {
@@ -89,9 +99,16 @@ const createPlayback = ({ onChange, readingStatus }) => {
     notify()
   }
 
-  const play = blob => new Promise((resolve, reject) => {
+  const play = (result, chunk) => new Promise((resolve, reject) => {
     if (controller.signal.aborted) {
       resolve()
+      return
+    }
+    // Legacy synthesizers may still return an untimed Blob.
+    const blob = result instanceof Blob ? result : result?.blob
+    const segments = result instanceof Blob ? [] : validateSpeechSegments(result?.segments ?? [], chunk.text, result?.duration)
+    if (!(blob instanceof Blob)) {
+      reject(new Error('Could not prepare speech audio'))
       return
     }
     let settled = false
@@ -102,22 +119,61 @@ const createPlayback = ({ onChange, readingStatus }) => {
       audio.onerror = null
       cancelPlayback = null
       release()
+      notify()
       if (error) reject(error)
       else resolve()
+    }
+    const updatePosition = () => {
+      if (settled || controller.signal.aborted) return
+      const time = audio.currentTime
+      const segment = segments.find(candidate => time >= candidate.startTime && time < candidate.endTime)
+      const word = segment?.words?.find(candidate => time >= candidate.startTime && time < candidate.endTime)
+      const position = range => range ? {
+        sourceId: chunk.source.sourceId,
+        start: chunk.start + range.start,
+        end: chunk.start + range.end,
+      } : null
+      const nextSentence = position(segment)
+      const nextWord = position(word)
+      const samePosition = (left, right) => left?.sourceId === right?.sourceId && left?.start === right?.start && left?.end === right?.end
+      if (samePosition(nextSentence, currentSentence) && samePosition(nextWord, currentWord)) return
+      if (!highlight.update(chunk.source, nextSentence, nextWord)) return
+      currentSentence = nextSentence
+      currentWord = nextWord
+      notify()
+    }
+    const tick = () => {
+      frame = null
+      if (settled || paused || controller.signal.aborted) return
+      updatePosition()
+      if (!settled && !paused && !controller.signal.aborted && globalThis.requestAnimationFrame) frame = globalThis.requestAnimationFrame(tick)
     }
     cancelPlayback = () => finish()
     audio.onended = () => finish()
     audio.onerror = () => finish(new Error('Could not play the speech audio'))
+    audio.onpause = () => {
+      cancelFrame()
+      updatePosition()
+    }
+    audio.ontimeupdate = updatePosition
+    audio.onseeking = updatePosition
+    audio.onseeked = updatePosition
+    audio.onplaying = () => {
+      cancelFrame()
+      tick()
+    }
+    if (!highlight.update(chunk.source, null)) return
     url = URL.createObjectURL(blob)
     audio.src = url
     phase = readingStatus
     startPlayback = () => {
       if (settled || paused || controller.signal.aborted) return
-      // An ended event can still be queued when the user resumes.
       if (audio.ended) {
         finish()
         return
       }
+      updatePosition()
+      if (settled || controller.signal.aborted) return
       const currentAttempt = ++attempt
       const failed = error => {
         if (settled || paused || controller.signal.aborted || currentAttempt !== attempt) return
@@ -138,11 +194,11 @@ const createPlayback = ({ onChange, readingStatus }) => {
 
 const useAudioSpeech = ({ synthesizeSpeech, resetKey, readingStatus = 'Reading…' }) => {
   const playbackRef = useRef(null)
-  const [state, setState] = useState({ status: '', paused: false })
+  const [state, setState] = useState(idleState)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    setState({ status: '', paused: false })
+    setState(idleState())
     setError('')
     return () => {
       const playback = playbackRef.current
@@ -157,67 +213,63 @@ const useAudioSpeech = ({ synthesizeSpeech, resetKey, readingStatus = 'Reading�
     const playback = playbackRef.current
     playbackRef.current = null
     playback?.stop()
-    setState({ status: '', paused: false })
+    setState(idleState())
   }
 
-  const toggle = async (text, { nextText } = {}) => {
+  const toggle = async (input, { nextText } = {}) => {
     const current = playbackRef.current
     if (current) {
       if (current.isPaused()) current.resume()
       else current.pause()
       return
     }
-    if (!text?.trim()) return
+    const sources = freezeSources(input, nextText)
+    if (!sources.length) return
     const playback = createPlayback({
       readingStatus,
       onChange: next => {
         if (playbackRef.current === playback) setState(next)
       },
+      onInvalid: () => {
+        if (playbackRef.current === playback) stop()
+      },
     })
-    const streams = []
     playbackRef.current = playback
     setError('')
     try {
       playback.prepare()
-      // Handle prefetched failures immediately, then report them in playback order.
+      // Resolve failures immediately, then report them only in playback order.
       const prepare = chunk => Promise.resolve().then(() => {
         if (playback.signal.aborted) return null
-        return synthesizeSpeech(chunk, { signal: playback.signal })
+        return synthesizeSpeech(chunk.text, { signal: playback.signal })
       }).then(
-        blob => ({ blob }),
+        result => ({ result }),
         error => ({ error }),
       )
-      for (const section of [text, nextText]) {
-        if (!section?.trim()) continue
-        const chunks = speechChunks(section)
-        streams.push({ chunks, pending: prepare(chunks[0]) })
-      }
-      for (const stream of streams) {
-        for (const [index, chunk] of stream.chunks.entries()) {
-          await playback.waitForResume()
-          if (playback.signal.aborted) return
-          playback.prepare()
-          // Keep at most one prepared chunk per stream, never the whole recording.
-          const request = index === 0 ? stream.pending : prepare(chunk)
-          stream.pending = null
-          const result = await request
-          await playback.waitForResume()
-          if (playback.signal.aborted) return
-          if (result.error) throw result.error
-          await playback.play(result.blob)
-          if (playback.signal.aborted) return
-        }
+      const chunks = sources.flatMap(speechChunks).filter(chunk => chunk.text.trim())
+      let pending = prepare(chunks[0])
+      for (const [index, chunk] of chunks.entries()) {
+        await playback.waitForResume()
+        if (playback.signal.aborted) return
+        playback.prepare()
+        const prepared = await pending
+        await playback.waitForResume()
+        if (playback.signal.aborted) return
+        if (prepared.error) throw prepared.error
+        // Only the active chunk supplies timing. Keep one upcoming request ready.
+        pending = index + 1 < chunks.length ? prepare(chunks[index + 1]) : null
+        await playback.play(prepared.result, chunk)
+        if (playback.signal.aborted) return
       }
     } catch (failure) {
       if (playbackRef.current === playback && !playback.signal.aborted) {
         setError(failure.message || 'Could not read the text')
       }
     } finally {
-      streams.length = 0
       playback.stop()
       if (playbackRef.current === playback) {
         playbackRef.current = null
-        setState({ status: '', paused: false })
+        setState(idleState())
       }
     }
   }
