@@ -6,7 +6,7 @@ import FormToggle from '../FormToggle/formToggle'
 import TtsVoiceSettings from '../TtsVoiceSettings/ttsVoiceSettings'
 import { Tab, TabList, TabsDisplay } from '../Tabs/tabs'
 import {
-  HOTKEY_ACTIONS, PROVIDER_OPTIONS, formatHotkey, hotkeyFromEvent, optionFields,
+  HOTKEY_ACTIONS, PROVIDER_OPTIONS, providerSessionDefaults, formatHotkey, hotkeyFromEvent, optionFields,
   loadDefaults, loadGeneral, loadHotkeys, loadRemotes,
   saveDefaults, saveGeneral, saveHotkeys, saveRemotes, useSettingsResource,
   loadModelWorkspaces, loadModelSettings, saveModelSettings,
@@ -268,6 +268,7 @@ const CONTEXTS = [
 
 const SessionDefaults = ({ client }) => {
   const resource = useSettingsResource(client, loadDefaults, saveDefaults)
+  const [editing, setEditing] = useState({})
   const { data } = resource
   const change = (context, preset) => resource.change({ ...data, defaults: { ...data.defaults, [context]: preset } })
   return (
@@ -276,28 +277,36 @@ const SessionDefaults = ({ client }) => {
       resource.save()
     }}>
       <h3 className="harness-settings__heading">Session defaults</h3>
-      <p className="harness-settings__hint">Choose settings for new sessions. Explicit caller choices take priority.</p>
+      <p className="harness-settings__hint">Choose a default provider and save starting settings for each provider. Explicit caller choices take priority.</p>
       <Feedback resource={resource} label="session defaults" />
       {data && !resource.loading && <fieldset className="harness-settings__fields column" disabled={resource.saving}>
         {CONTEXTS.map(context => {
-          const preset = data.defaults[context.id]
+          const defaults = data.defaults[context.id]
+          const editingProvider = editing[context.id] || defaults.provider
+          const preset = providerSessionDefaults(defaults, editingProvider, data.providers)
           const provider = data.providers.find(item => item.id === preset.provider)
           const models = provider?.models || []
           const model = models.find(item => item.id === preset.model) || models.find(item => item.isDefault) || models[0]
           const settings = { ...PROVIDER_OPTIONS[preset.provider], ...preset[preset.provider] }
-          const update = next => change(context.id, next)
+          const update = next => change(context.id, {
+            ...defaults,
+            ...(editingProvider === defaults.provider ? next : {}),
+            providers: { ...defaults.providers, [editingProvider]: next },
+          })
           return (
             <section key={context.id} className="harness-settings__preset card-section column" aria-label={`${context.label} defaults`}>
               <h4 className="harness-settings__heading">{context.label}</h4>
               <p className="harness-settings__hint">{context.description}</p>
-              <SettingsSelect label="Provider" value={preset.provider}
+              <SettingsSelect label="Default provider" value={defaults.provider}
                 options={data.providers.map(item => [item.id, `${item.displayName || item.name || item.id}${!item.implemented || item.error ? ' (unavailable)' : ''}`])}
-                onChange={next => update({
-                  ...preset,
-                  provider: next,
-                  model: null,
-                  ...(PROVIDER_OPTIONS[next] ? { [next]: { ...PROVIDER_OPTIONS[next], ...preset[next] } } : {}),
-                })} />
+                onChange={next => {
+                  setEditing(previous => ({ ...previous, [context.id]: editingProvider }))
+                  change(context.id, { ...defaults, ...providerSessionDefaults(defaults, next, data.providers) })
+                }} />
+              <SettingsSelect label="Edit provider settings" value={editingProvider}
+                hint="Editing settings does not change the default provider."
+                options={data.providers.map(item => [item.id, item.displayName || item.name || item.id])}
+                onChange={next => setEditing(previous => ({ ...previous, [context.id]: next }))} />
               <SettingsSelect label="Model" value={preset.model || ''}
                 options={[
                   ['', 'Provider default'],

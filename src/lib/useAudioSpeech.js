@@ -1,14 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
+import { prepareSpeechLinks } from '../../../services/voice/speechLinks.mjs'
+import { prepareSpeechMarkdown } from '../../../services/voice/speechMarkdown.mjs'
 
 const speechChunks = text => {
   const chunks = []
-  let remaining = text.trim()
+  let remaining = prepareSpeechMarkdown(prepareSpeechLinks(text)).trim()
   while (remaining) {
     // 4000 UTF-16 units also stay below the 16000-byte UTF-8 limit.
     let end = Math.min(remaining.length, 4000)
     if (end < remaining.length) {
       const boundary = remaining.slice(0, end).search(/\s+\S*$/)
       if (boundary > end / 2) end = boundary
+      // Never separate a label from its canonical link marker.
+      for (const match of remaining.matchAll(/\[(?:\\.|[^\]\\])*\]\(speech-link\)/g)) {
+        if (match.index >= end) break
+        if (match.index + match[0].length > end) {
+          end = match.index || match[0].length
+          break
+        }
+      }
       const last = remaining.charCodeAt(end - 1)
       if (last >= 0xD800 && last <= 0xDBFF) end -= 1
     }

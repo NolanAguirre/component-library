@@ -171,6 +171,16 @@ export const PROVIDER_OPTIONS = {
   claude: { reasoningEffort: '', permissionMode: 'bypassPermissions' },
 }
 
+export const providerSessionDefaults = (context, provider, catalog = []) => {
+  if (context?.providers?.[provider]) return context.providers[provider]
+  if (context?.provider === provider) return context
+  const models = catalog.find(item => item.id === provider)?.models || []
+  const model = models.find(item => item.isDefault) || models[0]
+  return { provider, model: model?.id || null,
+    ...(PROVIDER_OPTIONS[provider] ? { [provider]: { ...PROVIDER_OPTIONS[provider], reasoningEffort: model?.defaultReasoningEffort || '' } } : {}),
+  }
+}
+
 export const optionFields = (provider, model) => {
   const reasoning = { key: 'reasoningEffort', label: 'Reasoning effort', options: [
     ['', `Model default${model?.defaultReasoningEffort ? ` (${model.defaultReasoningEffort})` : ''}`],

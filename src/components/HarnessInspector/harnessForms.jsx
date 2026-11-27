@@ -5,6 +5,7 @@ import Button from '../Button/button'
 import ProviderPicker from './providerPicker'
 import { useFormReady } from '../GenericForm/useFormController'
 import useAudioDictation from '../../lib/useAudioDictation'
+import { PROVIDER_OPTIONS, optionFields, providerSessionDefaults } from './harnessSettingsState'
 
 // `workspace` is { name, cwdPatterns, label }: match by name, then by cwd, then by preferredId.
 export const preferredWorkspace = (workspaces, { name, cwdPatterns = [] } = {}, preferredId) =>
@@ -14,11 +15,16 @@ export const preferredWorkspace = (workspaces, { name, cwdPatterns = [] } = {}, 
 
 export const HarnessFields = ({ form, actions, inspector, client, workspace, preferredWorkspaceId, voiceClient, active = true, resetKey = 0 }) => {
   const [providers, setProviders] = useState([])
+  const [sessionDefaults, setSessionDefaults] = useState(null)
+  const formState = useRef(form)
+  formState.current = form
   const [workspaces, setWorkspaces] = useState([])
   const setValue = form.setValue
   const setDefault = form.setDefault
   const provider = providers.find(item => item.id === form.values.provider)
   const models = provider?.models || []
+  const selectedModel = models.find(item => item.id === form.values.model) || models.find(item => item.isDefault) || models[0]
+  const sessionOptions = form.values.sessionOptions || {}
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState(null)
   const [attempt, setAttempt] = useState(0)
@@ -108,11 +114,15 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
       .then(([result, { workspaces: nextWorkspaces }, preset]) => {
         if (cancelled) return
         setProviders(result.providers)
+        setSessionDefaults(preset)
         setWorkspaces(nextWorkspaces)
         const match = preferredWorkspace(nextWorkspaces, workspaceRef.current, preferredWorkspaceId)
         setDefault('workspaceId', match?.id || '')
         setDefault('provider', preset.provider)
-        setDefault('model', preset.model ?? '')
+        const selectedProvider = formState.current.dirty?.provider ? formState.current.values.provider : preset.provider
+        const selected = providerSessionDefaults(preset, selectedProvider, result.providers)
+        setDefault('model', selected.model ?? '')
+        setDefault('sessionOptions', { ...PROVIDER_OPTIONS[selectedProvider], ...selected[selectedProvider] })
         setLoaded(true)
       })
       .catch(err => { if (!cancelled) setError(err.message) })
@@ -149,8 +159,10 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
         value={form.values.provider}
         disabled={!loaded || form.isSubmitting}
         onChange={next => {
+          const preset = providerSessionDefaults(sessionDefaults, next.id, providers)
           form.setValue('provider', next.id)
-          form.setValue('model', '')
+          form.setValue('model', preset.model ?? '')
+          form.setValue('sessionOptions', { ...PROVIDER_OPTIONS[next.id], ...preset[next.id] })
           form.setValue('sessionOverride', true)
         }}
       />
@@ -162,6 +174,7 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
         onChange={event => {
           form.setValue('provider', form.values.provider)
           form.setValue('model', event.target.value)
+          form.setValue('sessionOptions', { ...sessionOptions, reasoningEffort: '' })
           form.setValue('sessionOverride', true)
         }}>
         <option value="">Provider default</option>
@@ -170,7 +183,25 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
         {models.map(model => <option key={model.id} value={model.id}>{model.displayName || model.id}</option>)}
       </select>
     </DevScope>
-    <p>Each submission creates a new session in the selected workspace. The external preset applies unless you change the provider or model.</p>
+    {optionFields(form.values.provider, selectedModel).map(field => {
+      const value = sessionOptions[field.key] ?? ''
+      const options = field.options.some(([key]) => key === value) ? field.options : [...field.options, [value, `${value} (saved)`]]
+      return (
+        <div key={field.key}>
+          <label className="form__label" htmlFor={`harness-option-${field.key}`}>{field.label}</label>
+          <select id={`harness-option-${field.key}`} className="form__select" value={value}
+            disabled={!loaded || !provider || form.isSubmitting} onChange={event => {
+              form.setValue('provider', form.values.provider)
+              form.setValue('model', form.values.model)
+              form.setValue('sessionOptions', { ...sessionOptions, [field.key]: event.target.value })
+              form.setValue('sessionOverride', true)
+            }}>
+            {options.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </div>
+      )
+    })}
+    <p>Each submission creates a new session in the selected workspace. Selecting a provider loads its saved external settings.</p>
     <DevScope id="l42rkja">
       <label className="form__label" htmlFor="harness-action">Action</label>
       <select id="harness-action" className="form__select" value={form.values.action}
@@ -239,13 +270,16 @@ const createHarnessForms = ({ client, workspace, preferredWorkspaceId, voiceClie
     provider: { type: 'select', defaultValue: '', required: true, requiredMessage: 'Choose a provider' },
     model: { type: 'select', defaultValue: '' },
     sessionOverride: { type: 'checkbox', defaultValue: false },
+    sessionOptions: { type: 'select', defaultValue: {}, format: value => value },
     action: { type: 'select', defaultValue: 'run', required: true },
     prompt: { type: 'textarea', defaultValue: '', required: true, requiredMessage: 'Enter a prompt' },
   } },
-  onSubmit: async ({ workspaceId, provider, model, sessionOverride, action, prompt }) => {
+  onSubmit: async ({ workspaceId, provider, model, sessionOverride, sessionOptions, action, prompt }) => {
     const { session } = await client.createSession({
       workspaceId,
-      ...(sessionOverride ? { provider, model: model || null } : {}),
+      ...(sessionOverride ? { provider, model: model || null,
+        ...(PROVIDER_OPTIONS[provider] ? { [provider]: sessionOptions } : {}),
+      } : {}),
     })
     try {
       const response = action === 'run'
