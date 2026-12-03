@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DevScope } from '../DevInspector/devInspector'
 import PromptInput from '../PromptInput/promptInput'
 import Button from '../Button/button'
+import AudioDictationRecovery from '../AudioDictationRecovery/audioDictationRecovery'
 import ProviderPicker from './providerPicker'
 import { useFormReady } from '../GenericForm/useFormController'
 import useAudioDictation from '../../lib/useAudioDictation'
@@ -59,8 +60,8 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
       setValue('prompt', next)
     },
   })
-  const dictationBusy = dictation.recording || dictation.pending
-  const dictationLabel = dictation.pending ? 'Transcribing' : dictation.recording ? 'Stop and transcribe' : 'Dictate'
+  const dictationBusy = dictation.recording || dictation.pending || dictation.recoverable
+  const dictationLabel = dictation.pending ? dictation.status : dictation.recording ? 'Stop and transcribe' : 'Dictate'
   useFormReady(form, 'speech', !dictationBusy)
   useEffect(() => {
     setAvailableVoiceClient(null)
@@ -227,9 +228,10 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
         {actions}
         {speechAvailable && dictation.supported && <>
           <Button type="button" size="sm" variant={dictation.recording ? 'danger' : 'secondary'}
-            disabled={form.isSubmitting || dictation.pending || !active}
+            disabled={form.isSubmitting || dictation.pending || dictation.recoverable || !active}
             aria-label={dictationLabel} title={dictationLabel}
             aria-pressed={dictation.recording} aria-busy={dictation.pending}
+            onPointerEnter={dictation.prepareMicrophone} onFocus={dictation.prepareMicrophone} onPointerDown={dictation.prepareMicrophone}
             onClick={() => {
               form.setReady('speech', false)
               dictation.toggle()
@@ -239,7 +241,7 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
               <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" />
             </svg>
           </Button>
-          {dictationBusy && <Button type="button" size="sm" variant="ghost" onClick={dictation.discard}
+          {(dictation.recording || dictation.pending) && <Button type="button" size="sm" variant="ghost" onClick={dictation.discard}
             aria-label="Discard recording" title="Discard recording">
             <svg className="harness-dictation__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
               <path d="m6 6 12 12M6 18 18 6" />
@@ -250,6 +252,7 @@ export const HarnessFields = ({ form, actions, inspector, client, workspace, pre
       {speechAvailable && dictation.supported && <>
         {dictation.status && <p className="harness-dictation__status" role="status">{dictation.status}</p>}
         {dictation.error && <p className="harness-dictation__error" role="alert">{dictation.error}</p>}
+        <AudioDictationRecovery dictation={dictation} />
       </>}
     </div>
   </DevScope>
@@ -277,6 +280,7 @@ const createHarnessForms = ({ client, workspace, preferredWorkspaceId, voiceClie
   onSubmit: async ({ workspaceId, provider, model, sessionOverride, sessionOptions, action, prompt }) => {
     const { session } = await client.createSession({
       workspaceId,
+      defaultsContext: 'external',
       ...(sessionOverride ? { provider, model: model || null,
         ...(PROVIDER_OPTIONS[provider] ? { [provider]: sessionOptions } : {}),
       } : {}),

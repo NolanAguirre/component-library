@@ -78,7 +78,7 @@ const createSpeechHighlight = ({ onInvalid }) => {
     }
   }
 
-  const update = (nextSource, nextSentence, nextWord = null) => {
+  const update = (nextSource, nextSentence, nextWord = null, exclusions = []) => {
     watch(nextSource)
     spokenEnd = Math.max(spokenEnd, nextSentence?.end ?? 0, nextWord?.end ?? 0)
     if (!validate()) return false
@@ -97,13 +97,28 @@ const createSpeechHighlight = ({ onInvalid }) => {
         const document = mapping.node.ownerDocument
         const view = document.defaultView
         if (!view?.CSS?.highlights || !view.Highlight) continue
-        const nodeStart = mapping.nodeStart + start - mapping.start
-        const nodeEnd = mapping.nodeStart + end - mapping.start
-        const range = document.createRange()
-        range.setStart(mapping.node, nodeStart)
-        range.setEnd(mapping.node, nodeEnd)
-        if (!fragments.has(document)) fragments.set(document, [])
-        fragments.get(document).push({ kind, node: mapping.node, start: nodeStart, end: nodeEnd, range })
+        // The backend resolves Markdown and supplies raw ranges to leave unpainted.
+        let pieces = [{ start, end }]
+        for (const exclusion of exclusions) {
+          if (exclusion.end <= start) continue
+          if (exclusion.start >= end) break
+          pieces = pieces.flatMap(piece => {
+            if (exclusion.end <= piece.start || exclusion.start >= piece.end) return [piece]
+            return [
+              { start: piece.start, end: Math.min(piece.end, exclusion.start) },
+              { start: Math.max(piece.start, exclusion.end), end: piece.end },
+            ].filter(part => part.end > part.start)
+          })
+        }
+        for (const piece of pieces) {
+          const nodeStart = mapping.nodeStart + piece.start - mapping.start
+          const nodeEnd = mapping.nodeStart + piece.end - mapping.start
+          const range = document.createRange()
+          range.setStart(mapping.node, nodeStart)
+          range.setEnd(mapping.node, nodeEnd)
+          if (!fragments.has(document)) fragments.set(document, [])
+          fragments.get(document).push({ kind, node: mapping.node, start: nodeStart, end: nodeEnd, range })
+        }
       }
     }
     for (const [document, entries] of fragments) {

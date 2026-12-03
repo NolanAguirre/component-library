@@ -41,8 +41,8 @@ const createHarnessClient = ({ baseUrl, voiceBaseUrl }) => {
       const path = workspaceId ? `/workspaces/${encodeURIComponent(workspaceId)}/sessions` : '/sessions'
       return request(`${path}?${query}`)
     },
-    createSession: ({ workspaceId, provider, model, codex, grok, claude }) =>
-      request(`/workspaces/${encodeURIComponent(workspaceId)}/sessions`, { provider, model, codex, grok, claude }),
+    createSession: ({ workspaceId, defaultsContext, provider, model, codex, grok, claude }) =>
+      request(`/workspaces/${encodeURIComponent(workspaceId)}/sessions`, { defaultsContext, provider, model, codex, grok, claude }),
     setSessionArchived: (id, archived) => request(session(id), { archived }, 'PATCH'),
     plan: (id, prompt) => request(`${session(id)}/plan`, { prompt }),
     run: (id, { prompt, mode }) => request(`${session(id)}/run`, { prompt, mode }),

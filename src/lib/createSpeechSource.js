@@ -21,72 +21,62 @@ const isSpeechElementVisible = element => {
   return true
 }
 
-const createSpeechSource = (element, sourceId) => {
-  let text = ''
+const createSpeechSource = (element, sourceId, text = '') => {
   const mappings = []
-  const append = value => { text += value }
-  const separator = () => {
-    if (text && !text.endsWith('\n')) append('\n')
-  }
-  const visit = (node, inLink = false) => {
+  let cursor = 0
+  const visit = (node, bounds = null, offset = 0) => {
     if (node.nodeType === 3) {
       if (!node.data || !isSpeechElementVisible(node.parentElement)) return
-      const start = text.length
-      append(node.data)
-      mappings.push({ start, end: text.length, node, nodeStart: 0, nodeEnd: node.data.length, value: node.data, root: element, parent: node.parentNode })
+      const start = bounds?.start ?? cursor
+      const end = bounds?.end ?? text.length
+      const exact = text.indexOf(node.data, start)
+      const append = (sourceStart, nodeStart, length) => {
+        mappings.push({ start: sourceStart, end: sourceStart + length, node, nodeStart, nodeEnd: nodeStart + length,
+          value: node.data.slice(nodeStart, nodeStart + length), root: element, parent: node.parentNode })
+      }
+      if (exact >= start && exact + node.data.length <= end) {
+        append(exact, 0, node.data.length)
+        cursor = exact + node.data.length
+      } else if (bounds) {
+        // Renderer positions bound matching when escapes or entities change DOM text.
+        // Only map characters present in the raw source, never invented speech text.
+        let at = start
+        let nodeStart = 0
+        for (const character of node.data.split('')) {
+          const found = text.indexOf(character, at)
+          if (found >= at && found < end) {
+            const previous = mappings.at(-1)
+            if (previous?.node === node && previous.end === found && previous.nodeEnd === nodeStart) {
+              previous.end += 1
+              previous.nodeEnd += 1
+              previous.value += character
+            } else append(found, nodeStart, 1)
+            at = found + 1
+          }
+          nodeStart += 1
+        }
+        cursor = end
+      }
       return
     }
     if (node.nodeType !== 1) return
     // A closed details element still exposes its summary.
     if (node.tagName === 'DETAILS' && !node.open) {
       const summary = [...node.children].find(child => child.tagName === 'SUMMARY')
-      if (summary) visit(summary, inLink)
+      if (summary) visit(summary, bounds, offset)
       return
     }
     if (!isSpeechElementVisible(node)) return
-    if (node.tagName === 'BR') {
-      append('\n')
-      return
+    if (node.hasAttribute('data-speech-offset')) offset += Number(node.dataset.speechOffset)
+    if (node.hasAttribute('data-speech-start') && node.hasAttribute('data-speech-end')) {
+      const start = offset + Number(node.dataset.speechStart)
+      const end = offset + Number(node.dataset.speechEnd)
+      if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end >= start && end <= text.length) bounds = { start, end }
     }
-    const display = node.ownerDocument.defaultView?.getComputedStyle(node).display
-    const block = /^(block|flow-root|flex|grid|list-item|table|table-row|table-cell)$/.test(display)
-    if (block) separator()
-    const link = node.tagName === 'A' && !inLink
-    const linkStart = text.length
-    if (link) append('[')
-    for (const child of node.childNodes) visit(child, inLink || link)
-    if (link && text.length === linkStart + 1) text = text.slice(0, linkStart)
-    else if (link) append('](speech-link)')
-    if (block) separator()
+    for (const child of node.childNodes) visit(child, bounds, offset)
   }
   if (element) visit(element)
-  // Literal markdown can span DOM text nodes. Leave it in the request, but
-  // restrict link highlights to the label, never brackets or destinations.
-  const excluded = [...text.matchAll(/!?\[((?:\\.|[^\]\\])*)\]\((?:\\.|[^()\\]|\([^()]*\))*\)/g)].flatMap(match => {
-    const labelStart = match.index + (match[0].startsWith('!') ? 2 : 1)
-    return [
-      { start: match.index, end: labelStart },
-      { start: labelStart + match[1].length, end: match.index + match[0].length },
-    ]
-  })
-  const fragments = mappings.flatMap(mapping => {
-    let pieces = [{ start: mapping.start, end: mapping.end }]
-    for (const exclusion of excluded) {
-      pieces = pieces.flatMap(piece => {
-        if (exclusion.end <= piece.start || exclusion.start >= piece.end) return [piece]
-        return [
-          { start: piece.start, end: Math.min(piece.end, exclusion.start) },
-          { start: Math.max(piece.start, exclusion.end), end: piece.end },
-        ].filter(part => part.end > part.start)
-      })
-    }
-    return pieces.map(piece => {
-      const nodeStart = mapping.nodeStart + piece.start - mapping.start
-      const nodeEnd = mapping.nodeStart + piece.end - mapping.start
-      return { ...mapping, ...piece, nodeStart, nodeEnd, value: mapping.node.data.slice(nodeStart, nodeEnd) }
-    })
-  })
-  return { sourceId, text, mappings: fragments }
+  return { sourceId, text, mappings }
 }
 
 export { isSpeechElementVisible }

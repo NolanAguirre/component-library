@@ -6,8 +6,10 @@ const ROTATE_AUDIO_BYTES = 18 * 1000 * 1000
 const OVERLAP_MS = 1200
 const START_TIMEOUT_MS = 10000
 const STOP_TIMEOUT_MS = 10000
+const REQUEST_TIMEOUT_MS = 180000
+const IDLE_MICROPHONE_MS = 30000
 const AUDIO_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
-const IDLE = { recording: false, pending: false, status: '', error: '' }
+const IDLE = { recording: false, pending: false, recoverable: false, retryable: false, hasText: false, downloads: [], status: '', error: '' }
 
 const unavailableReason = () => {
   if (typeof window === 'undefined') return 'Audio dictation requires a browser.'
@@ -42,6 +44,96 @@ const stopTracks = (operation) => {
   operation.stream = null
 }
 
+const createMicrophonePreparation = () => {
+  const idle = { stream: null, trackEnded: null }
+  let idleTimer = null
+  let pending = null
+  let generation = 0
+
+  const releaseIdle = () => {
+    clearTimeout(idleTimer)
+    idleTimer = null
+    stopTracks(idle)
+  }
+
+  const discard = () => {
+    generation += 1
+    releaseIdle()
+    // Keep the pending request until it settles: getUserMedia cannot be aborted.
+  }
+
+  const acquire = async (isCurrent) => {
+    const requestedGeneration = generation
+    while (isCurrent() && requestedGeneration === generation) {
+      if (idle.stream) {
+        const tracks = idle.stream.getAudioTracks()
+        if (tracks.length && tracks.every((track) => track.readyState === 'live')) return idle.stream
+        releaseIdle()
+      }
+      if (!pending) {
+        const request = { generation, promise: null }
+        pending = request
+        request.promise = Promise.resolve().then(async () => {
+          try {
+            if (request.generation !== generation) return
+            const stream = await window.navigator.mediaDevices.getUserMedia({ audio: true })
+            if (request.generation !== generation) {
+              stopTracks({ stream })
+              return
+            }
+            const tracks = stream.getAudioTracks()
+            if (!tracks.length || tracks.some((track) => track.readyState !== 'live')) {
+              stopTracks({ stream })
+              throw Object.assign(new Error('The microphone disconnected.'), { name: 'NotReadableError' })
+            }
+            idle.stream = stream
+            idle.trackEnded = releaseIdle
+            tracks.forEach((track) => track.addEventListener('ended', idle.trackEnded))
+            idleTimer = setTimeout(releaseIdle, IDLE_MICROPHONE_MS)
+          } finally {
+            if (pending === request) pending = null
+          }
+        })
+      }
+      const request = pending
+      try {
+        await request.promise
+      } catch (error) {
+        if (isCurrent() && requestedGeneration === generation && request.generation === generation) throw error
+      }
+      // A new click waits for a discarded request, then acquires its own stream.
+    }
+    return null
+  }
+
+  const prepare = async (isCurrent) => {
+    const requestedGeneration = generation
+    if (!isCurrent() || !window.navigator.permissions?.query) return
+    try {
+      const permission = await window.navigator.permissions.query({ name: 'microphone' })
+      if (permission.state !== 'granted' || !isCurrent() || requestedGeneration !== generation) return
+      if (pending && pending.generation !== generation) return
+      await acquire(isCurrent)
+    } catch {
+      // Preparation is optional. A click reports permission and device errors.
+    }
+  }
+
+  const take = async (isCurrent) => {
+    const requestedGeneration = generation
+    const stream = await acquire(isCurrent)
+    if (!stream || !isCurrent() || requestedGeneration !== generation || idle.stream !== stream) return null
+    clearTimeout(idleTimer)
+    idleTimer = null
+    stream.getAudioTracks().forEach((track) => track.removeEventListener('ended', idle.trackEnded))
+    idle.stream = null
+    idle.trackEnded = null
+    return stream
+  }
+
+  return { prepare, take, discard }
+}
+
 const detachRecorder = (chunk) => {
   clearTimeout(chunk.startTimer)
   clearTimeout(chunk.rotateTimer)
@@ -67,6 +159,10 @@ const release = (operation) => {
     }
   })
   operation.recorders.clear()
+  operation.failed.forEach((chunk) => {
+    if (chunk.url) URL.revokeObjectURL(chunk.url)
+  })
+  operation.failed.clear()
   operation.results.clear()
   operation.text = ''
   operation.head = null
@@ -112,10 +208,14 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
   const active = useRef(null)
   const scope = useRef(null)
   const callback = useRef(null)
+  const stopAction = useRef(null)
+  const microphone = useRef(null)
+  if (!microphone.current) microphone.current = createMicrophonePreparation()
 
   const cancel = useCallback(() => {
     const operation = active.current
     active.current = null
+    microphone.current.discard()
     release(operation)
   }, [])
 
@@ -138,6 +238,20 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
     if (scope.current) setState(IDLE)
   }, [cancel])
 
+  const interrupt = useCallback(() => {
+    const operation = active.current
+    if (!operation) return
+    operation.allowAutoSubmit = false
+    operation.delivery = null
+    stopAction.current?.(operation)
+  }, [])
+
+  const prepareMicrophone = useCallback(() => {
+    const preparedScope = scope.current
+    if (!enabled || !preparedScope || preparedScope.scopeKey !== scopeKey || preparedScope.contextKey !== contextKey || unavailableReason()) return
+    void microphone.current.prepare(() => scope.current === preparedScope && !active.current && document.visibilityState !== 'hidden')
+  }, [enabled, scopeKey, contextKey])
+
   const isCurrent = (operation) => scope.current === operation.scope && active.current === operation
 
   const finish = (operation, error = '', status = '') => {
@@ -151,57 +265,96 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
     if (operation.errors.size < 4) operation.errors.add(message)
   }
 
-  const complete = (operation) => {
+  const assemble = (operation) => {
+    let text = ''
+    let previousHasText = false
+    for (let index = 0; index < operation.nextChunk; index += 1) {
+      const result = operation.results.get(index)
+      text = mergeTranscript(text, result?.text || '', result?.overlapsPrevious && previousHasText)
+      previousHasText = Boolean(result?.text)
+    }
+    return text
+  }
+
+  const showRecovery = (operation, error) => {
+    operation.phase = 'recovery'
+    operation.delivery = null
+    operation.allowAutoSubmit = false
+    const failed = Array.from(operation.failed.values()).sort((left, right) => left.index - right.index)
+    const downloads = failed.filter((chunk) => chunk.audio?.size).map((chunk) => {
+      if (!chunk.url) chunk.url = URL.createObjectURL(chunk.audio)
+      const extension = chunk.audio.type.includes('mp4') ? 'm4a' : chunk.audio.type.includes('webm') ? 'webm' : 'bin'
+      return { url: chunk.url, name: `recording-${operation.id}-part-${chunk.index + 1}.${extension}`, part: chunk.index + 1 }
+    })
+    setState({ ...IDLE, recoverable: true, retryable: failed.some((chunk) => chunk.retryable),
+      hasText: Boolean(operation.text), downloads, status: 'Recording kept. Retry or save the audio before leaving this page.', error })
+  }
+
+  const complete = (operation, useAvailable = false) => {
     if (!isCurrent(operation) || operation.completed || operation.phase !== 'stopping') return
     if (operation.recorders.size || operation.pending) return
-    operation.completed = true
-    const error = Array.from(operation.errors).join(' ')
+    operation.text = assemble(operation)
+    const error = [...operation.errors, ...Array.from(operation.failed.values(), (chunk) => chunk.error)].join(' ')
+    if (operation.failed.size && !useAvailable) {
+      showRecovery(operation, error)
+      return
+    }
     if (!operation.text) {
       finish(operation, error || 'No speech was detected. Try recording again.')
       return
     }
+    operation.completed = true
     try {
-      callback.current?.(operation.text, operation.delivery)
+      callback.current?.(operation.text, error ? null : operation.delivery, { autoSubmit: operation.allowAutoSubmit && !error })
     } catch {
-      finish(operation, 'Audio was transcribed, but the text could not be added to the composer.')
+      if (!isCurrent(operation)) return
+      operation.completed = false
+      showRecovery(operation, 'Audio was transcribed, but the text could not be added to the composer.')
       return
     }
     finish(operation, error ? `${error} Available text was added.` : '', error ? 'Transcription partially complete.' : 'Transcription complete.')
   }
 
-  const acceptResult = (operation, chunk, text) => {
+  const acceptResult = (operation, chunk, text, error = '') => {
     if (!isCurrent(operation)) return
+    if (error) {
+      chunk.error = error
+      operation.failed.set(chunk.index, chunk)
+      operation.allowAutoSubmit = false
+      operation.delivery = null
+    } else {
+      if (chunk.url) URL.revokeObjectURL(chunk.url)
+      chunk.url = null
+      chunk.audio = null
+      operation.failed.delete(chunk.index)
+    }
     operation.results.set(chunk.index, { text, overlapsPrevious: chunk.overlapsPrevious })
     operation.pending -= 1
-    while (operation.results.has(operation.nextResult)) {
-      const result = operation.results.get(operation.nextResult)
-      operation.results.delete(operation.nextResult)
-      operation.text = mergeTranscript(operation.text, result.text, result.overlapsPrevious && operation.previousHasText)
-      operation.previousHasText = Boolean(result.text)
-      operation.nextResult += 1
-    }
     complete(operation)
   }
 
   const transcribe = async (operation, chunk, audio) => {
     let text = ''
+    let failure = ''
     const controller = new AbortController()
     operation.controllers.add(controller)
+    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
     try {
       const response = await transcribeAudio(audio, { signal: controller.signal })
       if (!isCurrent(operation)) return
       if (typeof response?.text !== 'string') {
-        addError(operation, 'The transcription server returned an invalid response for an audio segment.')
+        failure = 'The transcription server returned an invalid response for an audio segment.'
       } else {
         text = response.text.trim()
       }
     } catch (error) {
       if (!isCurrent(operation)) return
-      addError(operation, transcriptionError(error))
+      failure = transcriptionError(error)
     } finally {
+      clearTimeout(timeout)
       operation.controllers.delete(controller)
     }
-    acceptResult(operation, chunk, text)
+    acceptResult(operation, chunk, text, failure)
   }
 
   const settleRecorder = (operation, chunk) => {
@@ -211,15 +364,15 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
     operation.recorders.delete(chunk)
     operation.pending += 1
     const mimeType = chunk.chunks.find((data) => data.type)?.type || chunk.recorder.mimeType
-    const audio = !chunk.oversized && mimeType ? new Blob(chunk.chunks, { type: mimeType }) : null
+    const audio = new Blob(chunk.chunks, { type: mimeType || 'application/octet-stream' })
+    chunk.audio = audio
+    chunk.retryable = Boolean(mimeType && audio.size && audio.size < MAX_AUDIO_BYTES)
     chunk.chunks = []
     chunk.bytes = 0
     if (chunk.oversized || audio?.size >= MAX_AUDIO_BYTES) {
-      addError(operation, 'One audio segment exceeded the 23 MB limit and could not be transcribed.')
-      acceptResult(operation, chunk, '')
+      acceptResult(operation, chunk, '', 'One audio segment exceeded the 23 MB limit. Download it to keep the audio.')
     } else if (!mimeType) {
-      addError(operation, 'The browser did not identify an audio segment format.')
-      acceptResult(operation, chunk, '')
+      acceptResult(operation, chunk, '', 'The browser did not identify an audio segment format.')
     } else if (!audio.size) {
       acceptResult(operation, chunk, '')
     } else {
@@ -248,6 +401,7 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
 
   const stop = (operation, error = '') => {
     if (!isCurrent(operation) || operation.completed) return
+    if (operation.phase === 'recovery') return
     if (error) addError(operation, error)
     if (operation.phase === 'permission') {
       finish(operation, error)
@@ -260,6 +414,15 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
     stopTracks(operation)
     complete(operation)
   }
+
+  useLayoutEffect(() => {
+    stopAction.current = stop
+  })
+
+  useLayoutEffect(() => {
+    window.addEventListener('pagehide', interrupt)
+    return () => window.removeEventListener('pagehide', interrupt)
+  }, [interrupt])
 
   const rotate = (operation, previous) => {
     if (!isCurrent(operation) || operation.phase !== 'recording' || operation.rotating || operation.head !== previous) return
@@ -310,11 +473,16 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
       setState({ ...IDLE, recording: true, status: 'Recording… Stop to finish transcription.' })
     }
     recorder.ondataavailable = ({ data }) => {
-      if (!isCurrent(operation) || chunk.settled || chunk.oversized || !data?.size) return
+      if (!isCurrent(operation) || chunk.settled || !data?.size) return
+      if (chunk.oversized) {
+        chunk.chunks.push(data)
+        chunk.bytes += data.size
+        return
+      }
       if (chunk.bytes + data.size >= MAX_AUDIO_BYTES) {
         chunk.oversized = true
-        chunk.chunks = []
-        chunk.bytes = 0
+        chunk.chunks.push(data)
+        chunk.bytes += data.size
         stop(operation, 'An audio segment reached the 23 MB limit. Some audio may be missing.')
         return
       }
@@ -345,7 +513,8 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
 
   const start = async (operation) => {
     try {
-      const stream = await window.navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await microphone.current.take(() => isCurrent(operation))
+      if (!stream) return
       operation.stream = stream
       if (!isCurrent(operation)) {
         stopTracks(operation)
@@ -378,13 +547,33 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
   const finishForSubmit = (delivery) => {
     const operation = active.current
     if (!operation) return false
+    if (operation.phase === 'recovery') return true
     if (!operation.delivery) operation.delivery = delivery
     stop(operation)
     return true
   }
 
+  const retry = () => {
+    const operation = active.current
+    if (!operation || operation.phase !== 'recovery') return
+    const chunks = Array.from(operation.failed.values()).filter((chunk) => chunk.retryable)
+    if (!chunks.length) return
+    operation.phase = 'stopping'
+    operation.pending += chunks.length
+    setState({ ...IDLE, pending: true, status: 'Retrying transcription…' })
+    chunks.forEach((chunk) => { void transcribe(operation, chunk, chunk.audio) })
+  }
+
+  const useAvailable = () => {
+    const operation = active.current
+    if (!operation || operation.phase !== 'recovery' || !operation.text) return
+    operation.phase = 'stopping'
+    complete(operation, true)
+  }
+
   const toggle = () => {
     if (!enabled || !scope.current || scope.current.scopeKey !== scopeKey || scope.current.contextKey !== contextKey) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const operation = active.current
     if (operation) {
       stop(operation)
@@ -392,10 +581,12 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
     }
     const reason = unavailableReason()
     if (reason) {
+      microphone.current.discard()
       setState({ ...IDLE, status: 'Dictation unavailable.', error: reason })
       return
     }
     const next = {
+      id: Date.now(),
       scope: scope.current,
       phase: 'permission',
       stream: null,
@@ -405,18 +596,18 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
       recorders: new Set(),
       controllers: new Set(),
       results: new Map(),
+      failed: new Map(),
       errors: new Set(),
       nextChunk: 0,
-      nextResult: 0,
       pending: 0,
-      previousHasText: false,
+      allowAutoSubmit: true,
       text: '',
       rotating: false,
       overlapTimer: null,
       completed: false,
     }
     active.current = next
-    setState({ ...IDLE, pending: true, status: 'Waiting for microphone permission…' })
+    setState({ ...IDLE, pending: true, status: 'Starting microphone…' })
     void start(next)
   }
 
@@ -426,7 +617,11 @@ const useAudioDictation = ({ scopeKey, contextKey, enabled = true, transcribeAud
     status: unsupported ? 'Dictation unavailable.' : state.status,
     error: unsupported || state.error,
     toggle,
+    prepareMicrophone,
     finishForSubmit,
+    interrupt,
+    retry,
+    useAvailable,
     discard,
   }
 }

@@ -4,8 +4,8 @@
 }
 
 ::highlight(audio-speech-word) {
-  background-color: var(--audio-speech-word-background, #bae6fd);
-  color: var(--audio-speech-word-color, inherit);
+  background-color: var(--audio-speech-word-background, light-dark(#1e40af26, #1e3a8acc));
+  color: var(--audio-speech-word-color, light-dark(#172554, #f8fafc));
 }
 
 .audio-speech__sentence {

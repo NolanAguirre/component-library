@@ -1,5 +1,17 @@
 const invalid = () => new Error('Invalid aligned speech response')
 
+const validateSpeechExclusions = (ranges, text) => {
+  if (!Array.isArray(ranges)) throw invalid()
+  let previousEnd = 0
+  return ranges.map(range => {
+    if (!range) throw invalid()
+    const { start, end } = range
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < previousEnd || end <= start || end > text.length) throw invalid()
+    previousEnd = end
+    return { start, end }
+  })
+}
+
 const validateSpeechSegments = (segments, text, duration = Infinity) => {
   if (!Array.isArray(segments)) throw invalid()
   let previousEnd = 0
@@ -36,6 +48,9 @@ const decodeSpeech = (result, text) => {
   if (!result || result.mimeType !== 'audio/wav' || typeof result.audio !== 'string'
     || !Number.isFinite(result.duration) || result.duration < 0) throw invalid()
   const segments = validateSpeechSegments(result.segments, text, result.duration)
+  const highlightExclusions = validateSpeechExclusions(result.highlightExclusions ?? [], text)
+  if (result.nextCursor !== undefined && result.nextCursor !== null
+    && (!Number.isSafeInteger(result.nextCursor) || result.nextCursor < 1)) throw invalid()
   let decoded
   try {
     decoded = atob(result.audio)
@@ -47,10 +62,12 @@ const decodeSpeech = (result, text) => {
   return {
     blob: new Blob([bytes], { type: result.mimeType }),
     segments,
+    highlightExclusions,
     duration: result.duration,
+    ...(result.nextCursor === undefined ? {} : { nextCursor: result.nextCursor }),
     ...(result.wordTiming === undefined ? {} : { wordTiming: result.wordTiming }),
   }
 }
 
-export { validateSpeechSegments }
+export { validateSpeechSegments, validateSpeechExclusions }
 export default decodeSpeech

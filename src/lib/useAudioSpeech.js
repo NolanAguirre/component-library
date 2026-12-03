@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import speechChunks from './speechChunks'
 import createSpeechHighlight from './speechHighlight'
-import { validateSpeechSegments } from './decodeSpeech'
+import { validateSpeechSegments, validateSpeechExclusions } from './decodeSpeech'
 import './audioSpeech.css'
 
 const idleState = () => ({ status: '', paused: false, currentSentence: null, currentWord: null })
@@ -99,14 +98,18 @@ const createPlayback = ({ onChange, onInvalid, readingStatus }) => {
     notify()
   }
 
-  const play = (result, chunk) => new Promise((resolve, reject) => {
+  const play = (result, source) => new Promise((resolve, reject) => {
     if (controller.signal.aborted) {
       resolve()
       return
     }
     // Legacy synthesizers may still return an untimed Blob.
     const blob = result instanceof Blob ? result : result?.blob
-    const segments = result instanceof Blob ? [] : validateSpeechSegments(result?.segments ?? [], chunk.text, result?.duration)
+    const playbackRate = Number.isFinite(result?.playbackRate) && result.playbackRate >= 0.5 && result.playbackRate <= 2
+      ? result.playbackRate
+      : 1
+    const segments = result instanceof Blob ? [] : validateSpeechSegments(result?.segments ?? [], source.text, result?.duration)
+    const highlightExclusions = validateSpeechExclusions(result?.highlightExclusions ?? [], source.text)
     if (!(blob instanceof Blob)) {
       reject(new Error('Could not prepare speech audio'))
       return
@@ -129,15 +132,15 @@ const createPlayback = ({ onChange, onInvalid, readingStatus }) => {
       const segment = segments.find(candidate => time >= candidate.startTime && time < candidate.endTime)
       const word = segment?.words?.find(candidate => time >= candidate.startTime && time < candidate.endTime)
       const position = range => range ? {
-        sourceId: chunk.source.sourceId,
-        start: chunk.start + range.start,
-        end: chunk.start + range.end,
+        sourceId: source.sourceId,
+        start: range.start,
+        end: range.end,
       } : null
       const nextSentence = position(segment)
       const nextWord = position(word)
       const samePosition = (left, right) => left?.sourceId === right?.sourceId && left?.start === right?.start && left?.end === right?.end
       if (samePosition(nextSentence, currentSentence) && samePosition(nextWord, currentWord)) return
-      if (!highlight.update(chunk.source, nextSentence, nextWord)) return
+      if (!highlight.update(source, nextSentence, nextWord, highlightExclusions)) return
       currentSentence = nextSentence
       currentWord = nextWord
       notify()
@@ -162,7 +165,7 @@ const createPlayback = ({ onChange, onInvalid, readingStatus }) => {
       cancelFrame()
       tick()
     }
-    if (!highlight.update(chunk.source, null)) return
+    if (!highlight.update(source, null)) return
     url = URL.createObjectURL(blob)
     audio.src = url
     phase = readingStatus
@@ -180,6 +183,10 @@ const createPlayback = ({ onChange, onInvalid, readingStatus }) => {
         finish(error)
       }
       try {
+        // Media time keeps word and sentence highlights in step at every speed.
+        audio.defaultPlaybackRate = playbackRate
+        audio.playbackRate = playbackRate
+        audio.preservesPitch = true
         audio.play().catch(failed)
       } catch (error) {
         failed(error)
@@ -239,16 +246,18 @@ const useAudioSpeech = ({ synthesizeSpeech, resetKey, readingStatus = 'Readingâ€
     try {
       playback.prepare()
       // Resolve failures immediately, then report them only in playback order.
-      const prepare = chunk => Promise.resolve().then(() => {
+      const prepare = (source, cursor) => Promise.resolve().then(() => {
         if (playback.signal.aborted) return null
-        return synthesizeSpeech(chunk.text, { signal: playback.signal })
+        return synthesizeSpeech(source.text, { signal: playback.signal, cursor })
       }).then(
         result => ({ result }),
         error => ({ error }),
       )
-      const chunks = sources.flatMap(speechChunks).filter(chunk => chunk.text.trim())
-      let pending = prepare(chunks[0])
-      for (const [index, chunk] of chunks.entries()) {
+      let index = 0
+      let cursor = 0
+      let pending = prepare(sources[index], cursor)
+      while (index < sources.length) {
+        const source = sources[index]
         await playback.waitForResume()
         if (playback.signal.aborted) return
         playback.prepare()
@@ -256,9 +265,17 @@ const useAudioSpeech = ({ synthesizeSpeech, resetKey, readingStatus = 'Readingâ€
         await playback.waitForResume()
         if (playback.signal.aborted) return
         if (prepared.error) throw prepared.error
-        // Only the active chunk supplies timing. Keep one upcoming request ready.
-        pending = index + 1 < chunks.length ? prepare(chunks[index + 1]) : null
-        await playback.play(prepared.result, chunk)
+        const nextCursor = prepared.result?.nextCursor ?? null
+        if (nextCursor !== null && (!Number.isSafeInteger(nextCursor) || nextCursor <= cursor)) {
+          throw new Error('Invalid speech page cursor')
+        }
+        if (nextCursor === null) {
+          index += 1
+          cursor = 0
+        } else cursor = nextCursor
+        // Page offsets still refer to the complete, unchanged source.
+        pending = index < sources.length ? prepare(sources[index], cursor) : null
+        await playback.play(prepared.result, source)
         if (playback.signal.aborted) return
       }
     } catch (failure) {
